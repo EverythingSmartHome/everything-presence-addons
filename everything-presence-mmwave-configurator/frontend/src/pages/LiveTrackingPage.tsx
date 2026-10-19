@@ -38,10 +38,12 @@ import { shouldSkipDeviceZoneOverwrite } from '../utils/pendingZonePush';
 import { resolveCoverageOverlays } from '../utils/plannedPlacement';
 import {
   buildCeilingExclusionZones,
+  buildCeilingEntryZones,
   buildCeilingSliceZones,
   getCeilingSliceLineDepth,
   getCeilingSlicePosition,
   normalizeCeilingSliceConfig,
+  usesCeilingSlices,
 } from '../utils/ceilingSlices';
 
 // Recording mode trail point
@@ -177,11 +179,9 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
   const effectiveCoverageMaxRangeMeters = coverageFov?.maxRangeMeters ?? selectedProfile?.limits?.maxRangeMeters;
 
   const isCeilingMount = selectedRoom?.devicePlacement?.mountType === 'ceiling';
-  // Ceiling slices belong to a real EPP; off until a device is linked.
-  const isCeilingSliceMode =
-    Boolean(selectedRoom?.deviceId) &&
-    selectedProfile?.id === 'everything_presence_pro' &&
-    selectedRoom?.devicePlacement?.mountType === 'ceiling';
+  const isCeilingSliceMode = usesCeilingSlices(
+    selectedProfile?.id, selectedRoom?.devicePlacement?.mountType, selectedRoom?.deviceId,
+  );
   const isEP1 = selectedRoom?.profileId === 'everything_presence_one';
   // A planned room has a model but no device: no live data, settings or heatmap.
   const isPlanned = isPlannedRoom(selectedRoom);
@@ -217,8 +217,9 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
       selectedRoom?.metadata?.ceilingSliceConfig,
       (selectedProfile?.limits?.maxRangeMeters ?? 6) * 1000,
       true,
+      polygonZones,
     ),
-    [selectedProfile?.limits?.maxRangeMeters, selectedRoom?.metadata?.ceilingSliceConfig],
+    [selectedProfile?.limits?.maxRangeMeters, selectedRoom?.metadata?.ceilingSliceConfig, polygonZones],
   );
   const deviceLocalToRoom = useCallback((deviceX: number, deviceY: number) => {
     if (!selectedRoom?.devicePlacement) {
@@ -254,26 +255,32 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
   const ceilingSliceDisplayZones = useMemo(
     () => buildCeilingSliceZones(
       ceilingSliceConfig,
-      {},
+      deviceMapping?.zoneLabels,
       'display',
-      false,
+      true,
       heightCoverageConfig,
       (selectedProfile?.limits?.maxRangeMeters ?? 6) * 1000,
     ),
-    [ceilingSliceConfig, heightCoverageConfig, selectedProfile?.limits?.maxRangeMeters],
+    [ceilingSliceConfig, deviceMapping?.zoneLabels, heightCoverageConfig, selectedProfile?.limits?.maxRangeMeters],
   );
   const ceilingExclusionDisplayZones = useMemo(
     () => buildCeilingExclusionZones(
       ceilingSliceConfig,
-      {},
+      deviceMapping?.zoneLabels,
       'display',
-      false,
+      true,
       heightCoverageConfig,
       (selectedProfile?.limits?.maxRangeMeters ?? 6) * 1000,
     ),
-    [ceilingSliceConfig, heightCoverageConfig, selectedProfile?.limits?.maxRangeMeters],
+    [ceilingSliceConfig, deviceMapping?.zoneLabels, heightCoverageConfig, selectedProfile?.limits?.maxRangeMeters],
   );
-  const displayPolygonZones = isCeilingSliceMode ? [...ceilingSliceDisplayZones, ...ceilingExclusionDisplayZones] : polygonZones;
+  const ceilingEntryDisplayZones = useMemo(
+    () => buildCeilingEntryZones(ceilingSliceConfig, deviceMapping?.zoneLabels, 'display', true,
+      heightCoverageConfig, (selectedProfile?.limits?.maxRangeMeters ?? 6) * 1000),
+    [ceilingSliceConfig, deviceMapping?.zoneLabels, heightCoverageConfig, selectedProfile?.limits?.maxRangeMeters],
+  );
+  const displayPolygonZones = isCeilingSliceMode
+    ? [...ceilingSliceDisplayZones, ...ceilingExclusionDisplayZones, ...ceilingEntryDisplayZones] : polygonZones;
   const polygonOnlyZones = useMemo(() => (
     usesPolygonOnlyZones(
       selectedDevice?.firmwareVersion ?? deviceMapping?.firmwareVersion ?? null,
@@ -1281,7 +1288,7 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
                 </g>
               ) : null;
 
-              const ceilingTargetElements = showTargets && isCeilingMount && liveState?.targets && liveState.targets.length > 0 ? (
+              const ceilingTargetElements = showTargets && isCeilingSliceMode && liveState?.targets && liveState.targets.length > 0 ? (
                 <g>
                   {liveState.targets.map((target) => {
                     if (target.x === null || target.y === null) return null;
