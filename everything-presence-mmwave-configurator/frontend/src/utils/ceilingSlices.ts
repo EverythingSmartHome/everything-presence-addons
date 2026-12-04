@@ -5,9 +5,17 @@ export type CeilingSliceAxis = 'x' | 'y';
 // Planned rooms keep ordinary editable zones until a device is linked.
 export const usesCeilingSlices = (
   profileId: string | undefined, mountType: string | undefined, deviceId: string | null | undefined,
+  savedConfig?: unknown,
 ): boolean =>
   Boolean(deviceId) && mountType === 'ceiling' &&
-  (profileId === 'everything_presence_lite' || profileId === 'everything_presence_pro');
+  (profileId === 'everything_presence_pro' ||
+    (profileId === 'everything_presence_lite' && hasSavedCeilingSlices(savedConfig)));
+
+// Existing Lite polygons stay in ordinary editing until slices are explicitly enabled.
+// Accept partial legacy configs, but not an absent/empty config or an explicit opt-out.
+const hasSavedCeilingSlices = (value: unknown): boolean =>
+  Boolean(value && typeof value === 'object' && !Array.isArray(value) &&
+    Object.keys(value).length > 0 && (value as Record<string, unknown>).enabled !== false);
 
 /** Project ceiling target lines with the same rotation already used by ZoneCanvas. */
 export const ceilingPointToRoom = (
@@ -69,7 +77,7 @@ export const normalizeCeilingSliceConfig = (
   value: unknown,
   maxRangeMm: number,
   forceMirrorLateralAxis = false,
-  deviceZones: ZonePolygon[] = [],
+  deviceZones?: ZonePolygon[],
 ): CeilingSliceConfig => {
   const raw = value && typeof value === 'object' ? value as Record<string, unknown> : {};
   const axis = raw.axis === 'y' ? 'y' : 'x';
@@ -136,12 +144,12 @@ export const normalizeCeilingSliceConfig = (
   // Import existing entry slots only until the user has saved slice settings.
   // Explicit [] means deleted; preserve slot numbers (e.g. an Entry 2-only setup).
   const entrySource = Array.isArray(raw.entryRangesMm) ? raw.entryRangesMm : deviceZones
-    .filter(zone => zone.type === 'entry' && zone.enabled !== false && zone.vertices.length >= 3)
+    ?.filter(zone => zone.type === 'entry' && zone.enabled !== false && zone.vertices.length >= 3)
     .map(zone => {
       const lateral = zone.vertices.map(vertex => mirrorLateralAxis ? -vertex[axis] : vertex[axis]);
       return { slot: Number(zone.id.match(/\d+$/)?.[0]), min: Math.min(...lateral), max: Math.max(...lateral) };
     });
-  const entryRangesMm = entrySource.map((range: unknown) => {
+  const entryRangesMm = entrySource?.map((range: unknown) => {
     const candidate = range && typeof range === 'object' ? range as Record<string, unknown> : {};
     const slot = Number(candidate.slot);
     const min = Number(candidate.min);

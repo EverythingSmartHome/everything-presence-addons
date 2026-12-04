@@ -414,6 +414,7 @@ export const RoomBuilderPage: React.FC<RoomBuilderPageProps> = ({
   const isCeilingMount = selectedRoom?.devicePlacement?.mountType === 'ceiling';
   const isCeilingSliceMode = usesCeilingSlices(
     selectedProfile?.id, selectedRoom?.devicePlacement?.mountType, selectedRoom?.deviceId,
+    selectedRoom?.metadata?.ceilingSliceConfig,
   );
   const trackingMaxRangeMm = (selectedProfile?.limits?.maxRangeMeters ?? 6) * 1000;
   const ceilingSliceConfig = useMemo(

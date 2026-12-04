@@ -181,6 +181,7 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
   const isCeilingMount = selectedRoom?.devicePlacement?.mountType === 'ceiling';
   const isCeilingSliceMode = usesCeilingSlices(
     selectedProfile?.id, selectedRoom?.devicePlacement?.mountType, selectedRoom?.deviceId,
+    selectedRoom?.metadata?.ceilingSliceConfig,
   );
   const isEP1 = selectedRoom?.profileId === 'everything_presence_one';
   // A planned room has a model but no device: no live data, settings or heatmap.
@@ -1365,7 +1366,7 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
               ) : null;
 
               // Render live target positions (EP Lite with tracking)
-              const targetElements = !isCeilingMount && showTargets && displayTargetPositions.length > 0 ? (
+              const targetElements = !isCeilingSliceMode && showTargets && displayTargetPositions.length > 0 ? (
                 <g>
                   {/* Render trails first (so they appear behind targets) */}
                   {showTrails && displayTargetPositions.map((target) => {

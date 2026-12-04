@@ -18,8 +18,8 @@ const entry2 = {
 
 test('Lite and Pro select the same ceiling mode, without enabling it for wall mounts or EP1', () => {
   for (const profile of ['everything_presence_lite', 'everything_presence_pro']) {
-    assert.equal(usesCeilingSlices(profile, 'ceiling', 'linked-device'), true);
-    assert.equal(usesCeilingSlices(profile, 'wall', 'linked-device'), false);
+    assert.equal(usesCeilingSlices(profile, 'ceiling', 'linked-device', { enabled: true }), true);
+    assert.equal(usesCeilingSlices(profile, 'wall', 'linked-device', { enabled: true }), false);
   }
   assert.equal(usesCeilingSlices('everything_presence_one', 'ceiling', 'linked-device'), false);
   assert.equal(usesCeilingSlices(undefined, 'ceiling', 'linked-device'), false);
@@ -28,9 +28,37 @@ test('Lite and Pro select the same ceiling mode, without enabling it for wall mo
 test('planned ceiling rooms keep slices off until a Lite or Pro device is linked', () => {
   for (const profile of ['everything_presence_lite', 'everything_presence_pro']) {
     for (const deviceId of [undefined, null, '']) {
-      assert.equal(usesCeilingSlices(profile, 'ceiling', deviceId), false);
+      assert.equal(usesCeilingSlices(profile, 'ceiling', deviceId, { enabled: true }), false);
     }
   }
+});
+
+test('existing ceiling Lite rooms stay in ordinary polygon mode until explicit opt-in', () => {
+  for (const metadata of [undefined, null, {}, [], { enabled: false }]) {
+    assert.equal(usesCeilingSlices('everything_presence_lite', 'ceiling', 'linked-device', metadata), false);
+  }
+  assert.equal(usesCeilingSlices('everything_presence_lite', 'ceiling', 'linked-device', { enabled: true }), true);
+  // Previously saved slice layouts remain active, including legacy partial configs.
+  assert.equal(usesCeilingSlices('everything_presence_lite', 'ceiling', 'linked-device', { sliceCount: 2 }), true);
+  assert.equal(usesCeilingSlices('everything_presence_pro', 'ceiling', 'linked-device'), true);
+});
+
+test('unloaded or failed device reads do not serialize an explicit entry deletion', () => {
+  let saved = { sliceCount: 2 };
+  // Neither editing nor a persistence round trip may turn unknown entries into [].
+  for (const sliceCount of [3, 4, 2]) {
+    const derived = normalizeCeilingSliceConfig(saved, 6000, true, undefined);
+    saved = JSON.parse(JSON.stringify(normalizeCeilingSliceConfig({ ...derived, sliceCount }, 6000, true)));
+    assert.equal(Object.hasOwn(saved, 'entryRangesMm'), false);
+  }
+  const loaded = normalizeCeilingSliceConfig(saved, 6000, true, [entry2]);
+  assert.deepEqual(buildCeilingEntryZones(loaded).map(zone => zone.id), ['Entry 2']);
+});
+
+test('only a successful empty read or explicit deletion records empty entries', () => {
+  assert.equal(normalizeCeilingSliceConfig({}, 6000, true).entryRangesMm, undefined);
+  assert.deepEqual(normalizeCeilingSliceConfig({}, 6000, true, []).entryRangesMm, []);
+  assert.deepEqual(normalizeCeilingSliceConfig({ entryRangesMm: [] }, 6000, true).entryRangesMm, []);
 });
 
 test('entry slices pair mirrored display positions with native bounds and full depth', () => {
