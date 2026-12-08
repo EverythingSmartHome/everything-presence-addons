@@ -1,3 +1,16 @@
+## 2.2.6
+* Investigate Zone Configurator failure to persist manual mappings after EPL entity renaming by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/420
+* Investigate heatmap not showing in EP Configurator with EPL (#422) by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/424
+* Create a debug mode for easier troubleshooting by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/426
+* Investigate VERIFY_SSL not applied to all HA requests (everything-presence-addons#425) by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/427
+* Add live device logs viewer by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/428
+* Replace deprecated map and arch values in the app manifest by @tomwilkie in https://github.com/EverythingSmartHome/everything-presence-addons/pull/421
+* Investigate Add Doors wall click not registering in Zone Configurator (everything-presence-addons#429) by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/430
+* Feature request: Planning/Dummy devices by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/432
+* Investigate polygon zone save reporting success when zones dropped (everything-presence-addons#431) by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/433
+* Drag and drop circles on zones are huge when zoomed in by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/437
+* Add support-gated EP1 Wi-Fi power switching by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/436
+
 ## 2.2.5
 * Avoid eager entity prefix discovery during startup by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/371
 * Use device mappings as the runtime source of truth by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/372
