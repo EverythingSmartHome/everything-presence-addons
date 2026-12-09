@@ -105,3 +105,47 @@ test('entities without registry ids still match on entity_id suffix', () => {
   assert.equal(result.matchedEntityId, 'binary_sensor.everything_presence_lite_abc123_occupancy');
   assert.equal(result.matchConfidence, 'exact');
 });
+
+test('a single zone off-delay entity is not mapped to other zone slots', () => {
+  const entities = [entity({ entity_id: 'number.everything_presence_lite_abc123_zone_4_occupancy_off_delay' })];
+
+  for (const zone of [1, 2, 3]) {
+    const result = match(`zone${zone}OffDelay`, `number.\${name}_zone_${zone}_occupancy_off_delay`, entities);
+    assert.equal(result.matchedEntityId, null, `zone ${zone} should stay unmapped`);
+    assert.equal(result.matchConfidence, 'none');
+  }
+
+  const zone4 = match('zone4OffDelay', 'number.${name}_zone_4_occupancy_off_delay', entities);
+  assert.equal(zone4.matchedEntityId, 'number.everything_presence_lite_abc123_zone_4_occupancy_off_delay');
+  assert.equal(zone4.matchConfidence, 'exact');
+});
+
+test('a missing zone occupancy sensor does not fall back to the base occupancy sensor', () => {
+  const result = match('zone1Occupancy', 'binary_sensor.${name}_zone_1_occupancy', [
+    entity({ entity_id: 'binary_sensor.everything_presence_lite_abc123_occupancy' }),
+  ]);
+
+  assert.equal(result.matchedEntityId, null);
+  assert.equal(result.matchConfidence, 'none');
+});
+
+test('non-indexed templates still use the last-word suffix fallback', () => {
+  const result = match('offDelay', 'number.${name}_occupancy_off_delay', [
+    entity({ entity_id: 'number.everything_presence_lite_abc123_mmwave_off_delay' }),
+  ]);
+
+  assert.equal(result.matchedEntityId, 'number.everything_presence_lite_abc123_mmwave_off_delay');
+  assert.equal(result.matchConfidence, 'suffix');
+});
+
+test('zone off-delay entities map one-to-one when all zones are present', () => {
+  const entities = [1, 2, 3, 4].map((zone) =>
+    entity({ entity_id: `number.everything_presence_lite_abc123_zone_${zone}_occupancy_off_delay` })
+  );
+
+  for (const zone of [1, 2, 3, 4]) {
+    const result = match(`zone${zone}OffDelay`, `number.\${name}_zone_${zone}_occupancy_off_delay`, entities);
+    assert.equal(result.matchedEntityId, `number.everything_presence_lite_abc123_zone_${zone}_occupancy_off_delay`);
+    assert.equal(result.matchConfidence, 'exact');
+  }
+});
