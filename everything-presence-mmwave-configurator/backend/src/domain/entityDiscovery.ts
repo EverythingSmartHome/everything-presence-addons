@@ -474,6 +474,14 @@ export class EntityDiscoveryService {
   }
 
   /**
+   * Determine if a template suffix carries a numeric slot index (e.g. "_zone_2_occupancy_off_delay").
+   * Indexed templates must not use the loose last-word fallback, or one slot's entity would match every slot.
+   */
+  private templateHasIndex(suffix: string): boolean {
+    return /_\d+(_|$)/.test(suffix);
+  }
+
+  /**
    * Match a single template against available entities with conflict detection and ranking.
    */
   private matchTemplate(
@@ -506,6 +514,7 @@ export class EntityDiscoveryService {
     const expectedName = suffix.replace(/^_/, '').replace(/_/g, ' ');
     const suffixParts = suffix.split('_').filter(Boolean);
     const lastPart = suffixParts[suffixParts.length - 1] || '';
+    const indexedTemplate = this.templateHasIndex(suffix);
 
     const isDisabled = (e: EntityRegistryEntry) => !!(e as any)?.disabled_by;
 
@@ -551,7 +560,7 @@ export class EntityDiscoveryService {
       if (entity.name && expectedName && entity.name.toLowerCase() === expectedName.toLowerCase()) {
         return { score: 2, confidence: 'name' };
       }
-      if (lastPart && lastPart.length > 2 && entity.entity_id.endsWith(`_${lastPart}`)) {
+      if (!indexedTemplate && lastPart && lastPart.length > 2 && entity.entity_id.endsWith(`_${lastPart}`)) {
         return { score: 1, confidence: 'suffix' };
       }
       return { score: 0, confidence: 'none' };
