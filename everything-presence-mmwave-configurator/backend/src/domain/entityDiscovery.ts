@@ -16,6 +16,32 @@ import {
 } from './everythingPresenceDevices';
 
 /**
+ * Snake-case a display name the way ESPHome builds object ids:
+ * lowercase, any run of characters outside [a-z0-9_] becomes "_", leading/trailing "_" trimmed.
+ * e.g. "Polygon Zone 2" -> "polygon_zone_2".
+ */
+export function toEsphomeObjectId(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+/**
+ * Derive a normalised object id from a new-format ESPHome unique_id
+ * (e.g. "<mac>/0/text_info/Polygon Zone 2" -> "polygon_zone_2").
+ * Returns null for old-format ids without "/" (e.g. "<mac>-text_info-polygon_zone_2"),
+ * which are matched by their raw suffix instead. Hyphens are not treated as separators
+ * because display names may contain them.
+ */
+export function objectIdFromNewFormatUniqueId(uniqueId: string | null | undefined): string | null {
+  if (!uniqueId || !uniqueId.includes('/')) return null;
+  const tail = uniqueId.slice(uniqueId.lastIndexOf('/') + 1);
+  const objectId = toEsphomeObjectId(tail);
+  return objectId || null;
+}
+
+/**
  * Entity definition from profile.entities with template for discovery.
  */
 interface EntityDefinitionWithTemplate {
@@ -515,6 +541,8 @@ export class EntityDiscoveryService {
     const suffixParts = suffix.split('_').filter(Boolean);
     const lastPart = suffixParts[suffixParts.length - 1] || '';
     const indexedTemplate = this.templateHasIndex(suffix);
+    // Suffix as a bare object id ("_polygon_zone_2" -> "polygon_zone_2"), for equality checks.
+    const bareSuffix = suffix.replace(/^_/, '');
 
     const isDisabled = (e: EntityRegistryEntry) => !!(e as any)?.disabled_by;
 
@@ -528,21 +556,39 @@ export class EntityDiscoveryService {
       const originalObjectId = entity.original_object_id || null;
       const uniqueId = entity.unique_id || null;
       const structuralId = (originalObjectId ?? entity.entity_id).toLowerCase();
+      // New-format ESPHome unique_ids ("<mac>/0/<type>/Display Name") end in the display name,
+      // which also survives entity_id renames. Only used when original_object_id is absent.
+      const uniqueIdObjectId = originalObjectId ? null : objectIdFromNewFormatUniqueId(uniqueId);
+      // Structural fallback from the unique_id (also rename-proof): the new-format display-name tail,
+      // or the whole old-format id ("<mac>-<type>-<object_id>") snake-cased. Prefixed with "_" so
+      // substring checks like "_zone_" behave as they do on a full entity_id.
+      const uniqueIdStructural = originalObjectId || !uniqueId
+        ? null
+        : uniqueIdObjectId ?? toEsphomeObjectId(uniqueId);
+      const structuralFallbackId = uniqueIdStructural ? `_${uniqueIdStructural}` : null;
+      const structuralIncludes = (needle: string): boolean =>
+        structuralId.includes(needle) || (structuralFallbackId !== null && structuralFallbackId.includes(needle));
 
       // Filter by zone type to avoid cross-matching entry/regular/exclusion
       // EPL uses occupancy_mask_ for exclusion zones, EPP uses exclusion_zone_
       if (isRegularZoneTemplate && (structuralId.includes('entry_zone_') || structuralId.includes('occupancy_mask_') || structuralId.includes('exclusion_zone_'))) {
         return { score: -1, confidence: 'none' };
       }
-      if (isEntryZoneTemplate && !structuralId.includes('entry_zone_')) {
+      // Entry/exclusion templates require a positive structural marker; a renamed entity_id loses it,
+      // so also accept the marker from the new-format unique_id.
+      if (isEntryZoneTemplate && !structuralIncludes('entry_zone_')) {
         return { score: -1, confidence: 'none' };
       }
-      if (isExclusionZoneTemplate && !(structuralId.includes('occupancy_mask_') || structuralId.includes('exclusion_zone_'))) {
+      if (isExclusionZoneTemplate && !(structuralIncludes('occupancy_mask_') || structuralIncludes('exclusion_zone_'))) {
         return { score: -1, confidence: 'none' };
       }
 
       // Exclude zone-like entities for base presence-style templates
-      if (basePresenceTemplate && this.isZoneLikeEntity(structuralId)) {
+      // (also via the unique_id, so a renamed zone entity cannot claim e.g. the general off-delay slot).
+      if (
+        basePresenceTemplate &&
+        (this.isZoneLikeEntity(structuralId) || (structuralFallbackId !== null && this.isZoneLikeEntity(structuralFallbackId)))
+      ) {
         return { score: -1, confidence: 'none' };
       }
 
@@ -551,6 +597,19 @@ export class EntityDiscoveryService {
         return { score: 4, confidence: 'exact' };
       }
       if (!originalObjectId && uniqueId && uniqueId.endsWith(suffix)) {
+        return { score: 4, confidence: 'exact' };
+      }
+      // Old-format ESPHome unique_ids are "<mac>-<type>-<object_id>": the object id follows a "-",
+      // so compare the whole last segment ("-zone_1_occupancy_off_delay" does not end in "-occupancy_off_delay").
+      if (!originalObjectId && !uniqueIdObjectId && uniqueId && bareSuffix && uniqueId.endsWith(`-${bareSuffix}`)) {
+        return { score: 4, confidence: 'exact' };
+      }
+      // New-format unique_id and original_name: require equality with the whole suffix, not endsWith,
+      // so the general "_occupancy_off_delay" template never claims "zone_1_occupancy_off_delay".
+      if (bareSuffix && uniqueIdObjectId === bareSuffix) {
+        return { score: 4, confidence: 'exact' };
+      }
+      if (bareSuffix && entity.original_name && toEsphomeObjectId(entity.original_name) === bareSuffix) {
         return { score: 4, confidence: 'exact' };
       }
 
