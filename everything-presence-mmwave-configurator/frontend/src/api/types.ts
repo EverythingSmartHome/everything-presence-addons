@@ -6,6 +6,9 @@ export interface DiscoveredDevice {
   entityNamePrefix?: string; // e.g., "bedroom_ep_lite"
   firmwareVersion?: string; // Software/firmware version (e.g., "1.3.2")
   areaName?: string; // Home Assistant area name (e.g., "Living Room")
+  hasMapping?: boolean; // A device mapping is stored for this device id
+  hasEntities?: boolean; // HA links enabled entities to this device; undefined when unknown
+  isEsphomeDevice?: boolean; // Record belongs to the ESPHome integration; undefined when unknown
 }
 
 export interface DeviceProfileLimits {

@@ -1,6 +1,7 @@
 import type { DeviceRegistryEntry } from '../ha/readTransport';
 import { haFetch } from '../ha/haHttp';
 import { isValidHost } from '../config/deviceApiStorage';
+import { safeEsphomeEntryIds, type EsphomeEntryLookup } from './esphomeOwnership';
 
 /**
  * Finds the address Home Assistant's ESPHome integration uses for a device,
@@ -27,6 +28,8 @@ export interface DeviceHostResolverDeps {
   listDevices: () => Promise<DeviceRegistryEntry[]>;
   fetchImpl?: (url: string, init?: RequestInit) => Promise<Response>;
   timeoutMs?: number;
+  /** Shared, cached ESPHome config entry lookup; when absent the entries are fetched here. */
+  esphomeEntries?: EsphomeEntryLookup;
 }
 
 const asRecord = (value: unknown): Record<string, unknown> | null =>
@@ -91,6 +94,11 @@ export class DeviceHostResolver {
   private async esphomeEntryIds(device: DeviceRegistryEntry): Promise<string[]> {
     const entries = device.config_entries ?? [];
     if (entries.length <= 1) return entries;
+    if (this.deps.esphomeEntries) {
+      const esphome = await safeEsphomeEntryIds(this.deps.esphomeEntries);
+      const matched = esphome ? entries.filter((id) => esphome.has(id)) : [];
+      return matched.length > 0 ? matched : entries;
+    }
     try {
       const res = await this.get('/config/config_entries/entry?domain=esphome');
       if (res.ok) {

@@ -50,6 +50,15 @@ export interface DeviceMapping {
   serviceMappings?: Record<string, string>;
   /** Whether service mappings were confirmed by user (don't overwrite during re-sync) */
   serviceConfirmedByUser?: boolean;
+  /** Previous Home Assistant device id when this mapping was moved from a vanished device record. */
+  reassignedFrom?: string;
+  /**
+   * Set on the SOURCE mapping before a reassignment moves any data: the destination device id.
+   * An interrupted move resumes to this device and a different destination is refused.
+   */
+  pendingReassignTo?: string;
+  /** Some entity or service references could not be resolved for this device; run Re-sync Entities. */
+  needsResync?: boolean;
 }
 
 /**
@@ -285,6 +294,32 @@ class DeviceMappingStorageImpl {
       );
       return [];
     }
+  }
+
+  /**
+   * Keep a mapping file but take it out of use by renaming <id>.json to <id>.json.migrated
+   * (with a timestamp suffix if that name is taken). Returns the new file name, or null when
+   * there was no file. Nothing is deleted.
+   */
+  archiveMapping(deviceId: string): string | null {
+    const filePath = this.getFilePath(deviceId);
+    if (!fs.existsSync(filePath)) return null;
+    let target = `${filePath}.migrated`;
+    if (fs.existsSync(target)) target = `${filePath}.migrated.${Date.now()}`;
+    fs.renameSync(filePath, target);
+    return path.basename(target);
+  }
+
+  /**
+   * Write side data for a device that is being archived, as <id>.<label>.json.migrated
+   * (timestamp suffix if taken). Such files are never read back as mappings.
+   */
+  writeArchive(deviceId: string, label: string, data: unknown): string {
+    this.ensureDirectoryExists();
+    let target = path.join(DEVICES_DIR, `${deviceId}.${label}.json.migrated`);
+    if (fs.existsSync(target)) target = `${target}.${Date.now()}`;
+    fs.writeFileSync(target, JSON.stringify(data, null, 2), 'utf-8');
+    return path.basename(target);
   }
 
   /**

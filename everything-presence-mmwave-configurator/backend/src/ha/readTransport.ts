@@ -40,6 +40,24 @@ export interface DeviceRegistryEntry {
   disabled_by: string | null;
   config_entries: string[];
   identifiers: Array<[string, string]>;
+  /** e.g. [['mac', 'aa:bb:cc:dd:ee:ff']]; absent from some fallbacks. */
+  connections?: Array<[string, string]> | null;
+}
+
+/**
+ * Device registry read with a completeness flag (see IHaReadTransport.listDevicesDetailed).
+ */
+export interface DeviceRegistryReadResult {
+  devices: DeviceRegistryEntry[];
+  complete: boolean;
+}
+
+/**
+ * Entity registry read with a completeness flag (see IHaReadTransport.listEntityRegistryDetailed).
+ */
+export interface EntityRegistryReadResult {
+  entries: EntityRegistryEntry[];
+  complete: boolean;
 }
 
 /**
@@ -86,9 +104,28 @@ export interface IHaReadTransport {
   listDevices(): Promise<DeviceRegistryEntry[]>;
 
   /**
+   * List the device registry and say whether the result is authoritative.
+   * `complete` is true only for a full registry read (WebSocket
+   * config/device_registry/list, or REST /config/device_registry 200). The
+   * template fallback only sees devices that have states, so it, transport
+   * fallbacks and errors report `complete: false`: callers must not conclude
+   * from them that a device no longer exists. Never throws.
+   */
+  listDevicesDetailed(): Promise<DeviceRegistryReadResult>;
+
+  /**
    * List all entities from the entity registry
    */
   listEntityRegistry(): Promise<EntityRegistryEntry[]>;
+
+  /**
+   * List the entity registry and say whether the result is authoritative.
+   * `complete` is true only for a full registry read (WebSocket
+   * config/entity_registry/list, or REST /config/entity_registry 200). Template
+   * fallbacks, transport fallbacks and errors report `complete: false`, so callers
+   * must not conclude from them that a device has no entities. Never throws.
+   */
+  listEntityRegistryDetailed(): Promise<EntityRegistryReadResult>;
 
   /** Update the user-facing registry name without changing the entity ID. */
   updateEntityRegistryName(entityId: string, name: string | null): Promise<void>;
@@ -208,4 +245,46 @@ export interface TransportFactoryOptions {
    * @default 1000
    */
   restPollingInterval?: number;
+}
+
+/**
+ * Read the device registry with its completeness flag, treating any failure
+ * (including a transport without the method) as an incomplete, empty read.
+ */
+export async function readDevicesDetailed(
+  transport: Partial<Pick<IHaReadTransport, 'listDevicesDetailed'>>
+): Promise<DeviceRegistryReadResult> {
+  try {
+    if (typeof transport.listDevicesDetailed !== 'function') {
+      return { devices: [], complete: false };
+    }
+    const result = await transport.listDevicesDetailed();
+    if (!result || !Array.isArray(result.devices)) {
+      return { devices: [], complete: false };
+    }
+    return { devices: result.devices, complete: result.complete === true };
+  } catch {
+    return { devices: [], complete: false };
+  }
+}
+
+/**
+ * Read the entity registry with its completeness flag, treating any failure
+ * (including a transport without the method) as an incomplete, empty read.
+ */
+export async function readEntityRegistryDetailed(
+  transport: Partial<Pick<IHaReadTransport, 'listEntityRegistryDetailed'>>
+): Promise<EntityRegistryReadResult> {
+  try {
+    if (typeof transport.listEntityRegistryDetailed !== 'function') {
+      return { entries: [], complete: false };
+    }
+    const result = await transport.listEntityRegistryDetailed();
+    if (!result || !Array.isArray(result.entries)) {
+      return { entries: [], complete: false };
+    }
+    return { entries: result.entries, complete: result.complete === true };
+  } catch {
+    return { entries: [], complete: false };
+  }
 }

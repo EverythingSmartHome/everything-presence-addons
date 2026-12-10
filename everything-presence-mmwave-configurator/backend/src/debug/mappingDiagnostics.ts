@@ -36,6 +36,24 @@ export interface DeviceMappingDiagnosis {
   missingRequiredKeys: string[];
   summary: Record<MappedEntityStatus, number>;
   entities: MappedEntityDiagnosis[];
+  /** For a mapping left on a vanished device record: the single device that owns its entities. */
+  suggestedDeviceId?: string;
+  /** Present when the mapped device record vanished (or is not an ESPHome record). */
+  reassignment?: MappingReassignmentInfo;
+  /** The mapping was moved from another device and some references were cleared: run Re-sync Entities. */
+  needsResync?: boolean;
+}
+
+/** Reassignment analysis for a mapping whose device record vanished (see domain/deviceReassignment). */
+export interface MappingReassignmentInfo {
+  orphan: 'device_missing' | 'not_esphome';
+  candidateDeviceIds: string[];
+  eligibleDevices: Array<{ id: string; name: string; hasMapping: boolean }>;
+  suggestedDeviceId?: string;
+  nodeNameMatch?: boolean;
+  blockedReason?: string;
+  /** Destination of an unfinished move; only that destination is accepted. */
+  pendingReassignTo?: string;
 }
 
 export interface MappingDiagnosticsInput {
@@ -45,6 +63,8 @@ export interface MappingDiagnosticsInput {
   states?: EntityState[] | null;
   devices?: DeviceRegistryEntry[] | null;
   getMissingRequired?: (deviceId: string) => string[];
+  /** Reassignment analysis keyed by mapped device id (orphans only). */
+  reassignments?: Map<string, MappingReassignmentInfo> | null;
 }
 
 export interface MappingDiagnosticsResult {
@@ -138,7 +158,11 @@ export const diagnoseMappings = (input: MappingDiagnosticsInput): MappingDiagnos
     }
 
     const device = deviceById.get(mapping.deviceId);
+    const reassignment = input.reassignments?.get(mapping.deviceId);
     return {
+      ...(mapping.needsResync ? { needsResync: true } : {}),
+      ...(reassignment ? { reassignment } : {}),
+      ...(reassignment?.suggestedDeviceId ? { suggestedDeviceId: reassignment.suggestedDeviceId } : {}),
       deviceId: mapping.deviceId,
       deviceName: mapping.deviceName,
       profileId: mapping.profileId,
@@ -158,7 +182,7 @@ export const diagnoseMappings = (input: MappingDiagnosticsInput): MappingDiagnos
       total +
       (d.entities.length - d.summary.ok) +
       d.missingRequiredKeys.length +
-      (d.deviceFound === false ? 1 : 0),
+      (d.deviceFound === false || d.reassignment ? 1 : 0),
     0,
   );
 

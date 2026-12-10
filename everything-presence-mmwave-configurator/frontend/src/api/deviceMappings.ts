@@ -71,6 +71,8 @@ export interface DeviceMapping {
   serviceMappings?: Record<string, string>;
   /** Whether service mappings were confirmed by user (won't be overwritten during re-sync) */
   serviceConfirmedByUser?: boolean;
+  /** Moved from a replaced device record with some references cleared: Re-sync Entities is needed. */
+  needsResync?: boolean;
 }
 
 /**

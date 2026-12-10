@@ -12,6 +12,7 @@ import { buildDebugBundle, collectMappingDiagnostics, BundleError, DebugBundleSo
 import { createRedactor } from '../debug/redact';
 import { DebugSessionService } from '../debug/debugSession';
 import { readAppVersion } from './meta';
+import { ReassignmentError, type DeviceReassignmentService } from '../domain/deviceReassignment';
 
 export interface DebugRouterDependencies {
   config: AppConfig;
@@ -19,6 +20,8 @@ export interface DebugRouterDependencies {
   transportStatus?: TransportStatus;
   readTransport?: IHaReadTransport;
   profileLoader?: DeviceProfileLoader;
+  /** Re-attaches mappings left on vanished device records (diagnostics and Reassign action). */
+  reassignment?: Pick<DeviceReassignmentService, 'diagnosticsInfo' | 'reassign'>;
 }
 
 const HA_VERSION_TIMEOUT_MS = 3000;
@@ -49,6 +52,9 @@ export const createDebugRouter = (deps: DebugRouterDependencies): Router => {
   const getMissingRequired = profileLoader
     ? (deviceId: string) => deviceEntityService.getMissingEntities(deviceId)
     : undefined;
+  const getReassignments = deps.reassignment
+    ? () => (deps.reassignment as NonNullable<typeof deps.reassignment>).diagnosticsInfo()
+    : undefined;
 
   const sources = (): DebugBundleSources => ({
     appVersion,
@@ -57,6 +63,7 @@ export const createDebugRouter = (deps: DebugRouterDependencies): Router => {
     readTransport,
     listMappings: () => deviceMappingStorage.listMappings(),
     getMissingRequired,
+    getReassignments,
     listRooms: () => storage.listRooms(),
     getSettings: () => storage.getSettings(),
     listProfiles: profileLoader ? () => profileLoader.listProfiles() : undefined,
@@ -88,7 +95,7 @@ export const createDebugRouter = (deps: DebugRouterDependencies): Router => {
     try {
       const errors: BundleError[] = [];
       const diagnostics = await collectMappingDiagnostics(
-        { readTransport, listMappings: () => deviceMappingStorage.listMappings(), getMissingRequired },
+        { readTransport, listMappings: () => deviceMappingStorage.listMappings(), getMissingRequired, getReassignments },
         errors,
       );
       const redactor = createRedactor({
@@ -99,6 +106,33 @@ export const createDebugRouter = (deps: DebugRouterDependencies): Router => {
     } catch (error) {
       logger.error({ error }, 'Failed to build mapping diagnostics');
       res.status(500).json({ message: 'Failed to build mapping diagnostics' });
+    }
+  });
+
+  /**
+   * POST /api/debug/mappings/:deviceId/reassign
+   * User-confirmed move of a mapping left on a vanished device record, together with its
+   * backups, rooms, connection details and firmware cache, to another device.
+   * Body: { targetDeviceId: string }
+   */
+  router.post('/mappings/:deviceId/reassign', async (req, res) => {
+    const { deviceId } = req.params;
+    const targetDeviceId = (req.body ?? {}).targetDeviceId;
+    if (typeof targetDeviceId !== 'string' || !targetDeviceId.trim()) {
+      return res.status(400).json({ message: 'targetDeviceId is required', code: 'TARGET_REQUIRED' });
+    }
+    if (!deps.reassignment) {
+      return res.status(503).json({ message: 'Home Assistant connection not available', code: 'UNAVAILABLE' });
+    }
+    try {
+      const result = await deps.reassignment.reassign(deviceId, targetDeviceId.trim());
+      return res.json(result);
+    } catch (error) {
+      if (error instanceof ReassignmentError) {
+        return res.status(error.status).json({ message: error.message, code: error.code });
+      }
+      logger.error({ error, deviceId, targetDeviceId }, 'Device reassignment failed');
+      return res.status(500).json({ message: 'Device reassignment failed' });
     }
   });
 

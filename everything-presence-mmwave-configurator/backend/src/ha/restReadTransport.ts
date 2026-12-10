@@ -8,6 +8,8 @@ import {
   EntityState,
   DeviceRegistryEntry,
   AreaRegistryEntry,
+  EntityRegistryReadResult,
+  DeviceRegistryReadResult,
   StateChangeCallback,
   HaTarget,
 } from './readTransport';
@@ -138,6 +140,25 @@ export class RestReadTransport implements IHaReadTransport {
   // Discovery
   // ─────────────────────────────────────────────────────────────────
 
+  /**
+   * Only a successful /config/device_registry read is complete. The template fallback
+   * is built from current states, so devices without states are missing from it.
+   */
+  async listDevicesDetailed(): Promise<DeviceRegistryReadResult> {
+    try {
+      const res = await haFetch(this.buildUrl('/config/device_registry'), { headers: this.headers });
+      if (res.ok) {
+        const devices = (await res.json()) as DeviceRegistryEntry[];
+        return Array.isArray(devices) ? { devices, complete: true } : { devices: [], complete: false };
+      }
+      logger.info('RestReadTransport: Using template fallback for device registry');
+      return { devices: await this.listDevicesViaTemplate(), complete: false };
+    } catch (err) {
+      logger.error({ err }, 'RestReadTransport: Failed to list device registry');
+      return { devices: [], complete: false };
+    }
+  }
+
   async listDevices(): Promise<DeviceRegistryEntry[]> {
     try {
       // Try the direct device registry endpoint (Supervisor proxy)
@@ -209,20 +230,29 @@ export class RestReadTransport implements IHaReadTransport {
   }
 
   async listEntityRegistry(): Promise<EntityRegistryEntry[]> {
+    return (await this.listEntityRegistryDetailed()).entries;
+  }
+
+  /**
+   * Only a successful /config/entity_registry read is complete. The template fallback is
+   * built from current states and may skip chunks, so it never is.
+   */
+  async listEntityRegistryDetailed(): Promise<EntityRegistryReadResult> {
     try {
       const url = this.buildUrl('/config/entity_registry');
       const res = await haFetch(url, { headers: this.headers });
 
       if (res.ok) {
-        return (await res.json()) as EntityRegistryEntry[];
+        const entries = (await res.json()) as EntityRegistryEntry[];
+        return { entries, complete: Array.isArray(entries) };
       }
 
       // Fallback: Use template API to query entity registry
       logger.info('RestReadTransport: Using template fallback for entity registry');
-      return await this.listEntityRegistryViaTemplate();
+      return { entries: await this.listEntityRegistryViaTemplate(), complete: false };
     } catch (err) {
       logger.error({ err }, 'RestReadTransport: Failed to list entity registry');
-      return [];
+      return { entries: [], complete: false };
     }
   }
 

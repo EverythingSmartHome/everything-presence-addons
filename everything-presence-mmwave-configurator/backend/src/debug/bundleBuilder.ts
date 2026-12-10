@@ -2,7 +2,7 @@ import os from 'os';
 import type { DeviceMapping } from '../config/deviceMappingStorage';
 import type { AppSettings, RoomConfig } from '../domain/types';
 import type { IHaReadTransport } from '../ha/readTransport';
-import { diagnoseMappings, MappingDiagnosticsResult } from './mappingDiagnostics';
+import { diagnoseMappings, MappingDiagnosticsResult, type MappingReassignmentInfo } from './mappingDiagnostics';
 import { createRedactor } from './redact';
 import type { DebugSessionStatus } from './debugSession';
 import type { LogBufferSnapshot } from './logBuffer';
@@ -16,6 +16,8 @@ export interface DebugBundleSources {
   readTransport?: Pick<IHaReadTransport, 'listEntityRegistry' | 'getAllStates' | 'listDevices' | 'isConnected'>;
   listMappings: () => DeviceMapping[];
   getMissingRequired?: (deviceId: string) => string[];
+  /** Reassignment analysis for mappings left on vanished device records; failures are recorded in errors[]. */
+  getReassignments?: () => Promise<Map<string, MappingReassignmentInfo> | null>;
   listRooms: () => RoomConfig[];
   getSettings: () => AppSettings;
   listProfiles?: () => Array<{ id: string; label?: string; schemaVersion?: string }>;
@@ -46,9 +48,17 @@ const errorMessage = (error: unknown): string =>
  * so a failing registry or state call degrades the result instead of failing.
  */
 export const collectMappingDiagnostics = async (
-  sources: Pick<DebugBundleSources, 'readTransport' | 'listMappings' | 'getMissingRequired'>,
+  sources: Pick<DebugBundleSources, 'readTransport' | 'listMappings' | 'getMissingRequired' | 'getReassignments'>,
   errors: BundleError[],
 ): Promise<MappingDiagnosticsResult & { registryAvailable: boolean }> => {
+  let reassignments: Map<string, MappingReassignmentInfo> | null = null;
+  if (sources.getReassignments) {
+    try {
+      reassignments = await sources.getReassignments();
+    } catch (error) {
+      errors.push({ section: 'diagnostics.reassignment', message: errorMessage(error) });
+    }
+  }
   const mappings = sources.listMappings();
   let registry: Awaited<ReturnType<IHaReadTransport['listEntityRegistry']>> | null = null;
   let states: Awaited<ReturnType<IHaReadTransport['getAllStates']>> | null = null;
@@ -76,6 +86,7 @@ export const collectMappingDiagnostics = async (
     states,
     devices,
     getMissingRequired: sources.getMissingRequired,
+    reassignments,
   });
 
   if (!registry) {

@@ -10,6 +10,8 @@ import {
   EntityState,
   DeviceRegistryEntry,
   AreaRegistryEntry,
+  EntityRegistryReadResult,
+  DeviceRegistryReadResult,
   StateChangeCallback,
   HaTarget,
 } from './readTransport';
@@ -230,6 +232,35 @@ export class WsReadTransport implements IHaReadTransport {
     }
   }
 
+  /**
+   * Only a successful config/device_registry/list call is complete. An unexpected response
+   * or a fallback to REST is reported as incomplete.
+   */
+  async listDevicesDetailed(): Promise<DeviceRegistryReadResult> {
+    try {
+      const response = (await this.call({
+        type: 'config/device_registry/list',
+      })) as HaWsMessage & { result?: DeviceRegistryEntry[] };
+      if (response.type === 'result' && (response as any).success) {
+        const result = (response as any).result;
+        return Array.isArray(result) ? { devices: result, complete: true } : { devices: [], complete: false };
+      }
+      logger.warn({ response }, 'WsReadTransport: Unexpected response when listing devices');
+      return { devices: [], complete: false };
+    } catch (err) {
+      logger.warn({ err }, 'WsReadTransport: listDevicesDetailed failed, falling back to REST');
+      try {
+        const restTransport = this.getRestFallback();
+        await restTransport.waitUntilReady();
+        const { devices } = await restTransport.listDevicesDetailed();
+        return { devices, complete: false };
+      } catch (fallbackErr) {
+        logger.warn({ err: fallbackErr }, 'WsReadTransport: REST device registry fallback failed');
+        return { devices: [], complete: false };
+      }
+    }
+  }
+
   async listEntityRegistry(): Promise<EntityRegistryEntry[]> {
     try {
       const response = (await this.call({
@@ -247,6 +278,37 @@ export class WsReadTransport implements IHaReadTransport {
       const restTransport = this.getRestFallback();
       await restTransport.waitUntilReady();
       return restTransport.listEntityRegistry();
+    }
+  }
+
+  /**
+   * Only a successful config/entity_registry/list call is complete. An unexpected response
+   * or a fallback to REST is reported as incomplete.
+   */
+  async listEntityRegistryDetailed(): Promise<EntityRegistryReadResult> {
+    try {
+      const response = (await this.call({
+        type: 'config/entity_registry/list',
+      })) as HaWsMessage & { result?: EntityRegistryEntry[] };
+
+      if (response.type === 'result' && (response as any).success) {
+        const result = (response as any).result;
+        return { entries: Array.isArray(result) ? result : [], complete: Array.isArray(result) };
+      }
+
+      logger.warn({ response }, 'WsReadTransport: Unexpected response when listing entities');
+      return { entries: [], complete: false };
+    } catch (err) {
+      logger.warn({ err }, 'WsReadTransport: listEntityRegistry failed, falling back to REST');
+      try {
+        const restTransport = this.getRestFallback();
+        await restTransport.waitUntilReady();
+        const { entries } = await restTransport.listEntityRegistryDetailed();
+        return { entries, complete: false };
+      } catch (fallbackErr) {
+        logger.warn({ err: fallbackErr }, 'WsReadTransport: REST entity registry fallback failed');
+        return { entries: [], complete: false };
+      }
     }
   }
 

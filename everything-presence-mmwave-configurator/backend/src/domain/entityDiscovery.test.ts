@@ -7,6 +7,8 @@ import {
   EntityDiscoveryService,
   objectIdFromNewFormatUniqueId,
   toEsphomeObjectId,
+  EntitylessDeviceError,
+  NonEsphomeDeviceError,
   type EntityMatchResult,
 } from './entityDiscovery';
 
@@ -264,4 +266,97 @@ test('unique_id normalisation helpers follow ESPHome object id rules', () => {
   assert.equal(objectIdFromNewFormatUniqueId(`${MAC}-text_info-polygon_zone_1`), null);
   assert.equal(objectIdFromNewFormatUniqueId(null), null);
   assert.equal(toEsphomeObjectId('  Pre-Set (A) '), 'pre_set_a');
+});
+
+type DiscoverServiceFn = (
+  deviceId: string,
+  esphomeNodeName: string | undefined,
+  suffix: string,
+  logLabel: string
+) => Promise<string | null>;
+
+const serviceDiscovery = (registry: EntityRegistryEntry[], complete = true) => {
+  const transport = {
+    getServicesForTarget: async () => [],
+    getServicesByDomain: async () => ['esphome.everything_presence_lite_abc123_get_build_flags'],
+    listEntityRegistry: async () => registry,
+    listEntityRegistryDetailed: async () => ({ entries: registry, complete }),
+  } as unknown as IHaReadTransport;
+  const service = new EntityDiscoveryService(transport, {} as DeviceProfileLoader);
+  return (service as unknown as { discoverServiceBySuffix: DiscoverServiceFn }).discoverServiceBySuffix.bind(service);
+};
+
+test('Method 2 does not map node-name services to a device with no entities', async () => {
+  const discover = serviceDiscovery([entity({ entity_id: 'sensor.live_temperature', device_id: 'live-device' })]);
+
+  const result = await discover('stale-device', 'everything_presence_lite_abc123', '_get_build_flags', 'getBuildFlags');
+
+  assert.equal(result, null);
+});
+
+test('Method 2 maps node-name services to a device that has entities', async () => {
+  const discover = serviceDiscovery([entity({ entity_id: 'sensor.live_temperature', device_id: 'live-device' })]);
+
+  const result = await discover('live-device', 'everything_presence_lite_abc123', '_get_build_flags', 'getBuildFlags');
+
+  assert.equal(result, 'esphome.everything_presence_lite_abc123_get_build_flags');
+});
+
+test('Method 2 still maps node-name services when the registry read is incomplete', async () => {
+  const discover = serviceDiscovery(
+    [entity({ entity_id: 'sensor.other_temperature', device_id: 'other-device' })],
+    false
+  );
+
+  const result = await discover('target-device', 'everything_presence_lite_abc123', '_get_build_flags', 'getBuildFlags');
+
+  assert.equal(result, 'esphome.everything_presence_lite_abc123_get_build_flags');
+});
+
+const discoveryWithRegistry = (complete: boolean) => {
+  const registry = [entity({ entity_id: 'sensor.live_temperature', device_id: 'live-device' })];
+  const transport = {
+    listEntityRegistry: async () => registry,
+    listEntityRegistryDetailed: async () => ({ entries: registry, complete }),
+    // Fails the first step after the entity-less guard, so the test stops there.
+    listDevices: async () => {
+      throw new Error('devices unavailable');
+    },
+  } as unknown as IHaReadTransport;
+  const profileLoader = { getProfileById: () => ({ id: 'everything-presence-lite' }) } as unknown as DeviceProfileLoader;
+  return new EntityDiscoveryService(transport, profileLoader);
+};
+
+test('discoverEntities refuses a device with no entity-registry entries', async () => {
+  const service = discoveryWithRegistry(true);
+
+  await assert.rejects(service.discoverEntities('stale-device', 'everything-presence-lite'), EntitylessDeviceError);
+});
+
+test('discoverEntities does not refuse a device when the registry read is incomplete', async () => {
+  const service = discoveryWithRegistry(false);
+
+  await assert.rejects(service.discoverEntities('target-device', 'everything-presence-lite'), /devices unavailable/);
+});
+
+test('discoverEntities refuses a record that belongs to another integration', async () => {
+  const registry = [
+    entity({ entity_id: 'device_tracker.epl', device_id: 'nmap-record' }),
+    entity({ entity_id: 'sensor.epl_temperature', device_id: 'esphome-record' }),
+  ];
+  const ep = { manufacturer: 'Everything Smart Technology', identifiers: [] as Array<[string, string]> };
+  const transport = {
+    listEntityRegistry: async () => registry,
+    listEntityRegistryDetailed: async () => ({ entries: registry, complete: true }),
+    listDevices: async () => [
+      { ...ep, id: 'nmap-record', config_entries: ['nmap-entry'] },
+      { ...ep, id: 'esphome-record', config_entries: ['esphome-entry'] },
+    ],
+  } as unknown as IHaReadTransport;
+  const profileLoader = { getProfileById: () => ({ id: 'everything-presence-lite' }) } as unknown as DeviceProfileLoader;
+  const service = new EntityDiscoveryService(transport, profileLoader, {
+    getEsphomeEntryIds: async () => new Set(['esphome-entry']),
+  });
+
+  await assert.rejects(service.discoverEntities('nmap-record', 'everything-presence-lite'), NonEsphomeDeviceError);
 });

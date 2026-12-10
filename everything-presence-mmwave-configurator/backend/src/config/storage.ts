@@ -190,6 +190,34 @@ export const storage = {
     writeRooms(next);
     return true;
   },
+  /**
+   * Point every room linked to one device id at another. With `dropEntityMappings`, each
+   * moved room's legacy entityMappings (which may name the old sensor's entities) is taken
+   * off the room; `archive` receives them (keyed by room id) BEFORE rooms.json is written,
+   * so they are never lost. They are returned as well.
+   */
+  rekeyRoomsDevice: (
+    oldDeviceId: string,
+    newDeviceId: string,
+    options: { dropEntityMappings?: boolean; archive?: (removed: Record<string, unknown>) => void } = {},
+  ): { moved: number; removedEntityMappings: Record<string, unknown> } => {
+    const rooms = readRooms();
+    let moved = 0;
+    const removedEntityMappings: Record<string, unknown> = {};
+    for (const room of rooms) {
+      if (room.deviceId === oldDeviceId) {
+        room.deviceId = newDeviceId;
+        if (options.dropEntityMappings && room.entityMappings) {
+          removedEntityMappings[room.id] = room.entityMappings;
+          delete room.entityMappings;
+        }
+        moved += 1;
+      }
+    }
+    if (Object.keys(removedEntityMappings).length > 0) options.archive?.(removedEntityMappings);
+    if (moved > 0) writeRooms(rooms);
+    return { moved, removedEntityMappings };
+  },
 
   // Settings
   getSettings: (): AppSettings => readSettings(),

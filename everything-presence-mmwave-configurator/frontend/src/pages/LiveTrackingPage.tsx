@@ -337,6 +337,8 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
   // This ensures users are prompted to resync when profile schema changes
   const deviceHasValidMappings = useMemo(() => {
     if (mappingLoading || deviceMapping === null) return false;
+    // A mapping moved from a replaced device record with references cleared needs a re-sync.
+    if (deviceMapping.needsResync) return false;
     // If the profile has a schema version, check if mapping version matches
     const profileSchemaVersion = selectedProfile?.schemaVersion;
     const mappingSchemaVersion = deviceMapping.profileSchemaVersion;

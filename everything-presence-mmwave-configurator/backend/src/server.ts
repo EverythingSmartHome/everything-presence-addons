@@ -25,6 +25,8 @@ import type { IHaWriteClient } from './ha/writeClient';
 import type { DeviceProfileLoader } from './domain/deviceProfiles';
 import { deviceEntityService } from './domain/deviceEntityService';
 import { migrationService } from './domain/migrationService';
+import { EsphomeConfigEntryLookup, type EsphomeEntryLookup } from './domain/esphomeOwnership';
+import { DeviceReassignmentService } from './domain/deviceReassignment';
 
 export interface TransportStatus {
   readTransport: 'websocket' | 'rest';
@@ -38,6 +40,8 @@ export interface ServerDependencies {
   writeClient: IHaWriteClient;
   profileLoader: DeviceProfileLoader;
   transportStatus: TransportStatus;
+  /** Shared ESPHome config entry lookup; created from the HA config when absent. */
+  esphomeEntries?: EsphomeEntryLookup;
 }
 
 const DEBUG_STATUS_PATH = '/api/debug/status';
@@ -66,6 +70,22 @@ export const createServer = (config: AppConfig, deps?: ServerDependencies): expr
   app.use(DEBUG_CLIENT_LOGS_PATH, express.json({ limit: '1mb' }));
   app.use(express.json());
 
+  const esphomeEntries: EsphomeEntryLookup | undefined = deps
+    ? deps.esphomeEntries ?? new EsphomeConfigEntryLookup({ baseUrl: config.ha.baseUrl, token: config.ha.token })
+    : undefined;
+  const reassignment = deps
+    ? new DeviceReassignmentService({
+        readTransport: deps.readTransport,
+        esphomeEntries,
+        profileModels: (profileId) => {
+          const profile = deps.profileLoader.getProfileById(profileId) as
+            | { model?: string; label?: string }
+            | undefined;
+          return [profile?.model, profile?.label].filter((value): value is string => typeof value === 'string');
+        },
+      })
+    : undefined;
+
   app.use('/api/meta', createMetaRouter(config, deps?.transportStatus));
   app.use('/api/debug', createDebugRouter({
     config,
@@ -73,12 +93,17 @@ export const createServer = (config: AppConfig, deps?: ServerDependencies): expr
     transportStatus: deps?.transportStatus,
     readTransport: deps?.readTransport,
     profileLoader: deps?.profileLoader,
+    reassignment,
   }));
   app.use('/api/rooms', createRoomsRouter());
   app.use('/api/zones', createZonesRouter());
   app.use('/api/settings', createSettingsRouter());
   app.use('/api/custom-assets', createCustomAssetsRouter());
-  app.use('/api/device-mappings', createDeviceMappingsRouter({ readTransport: deps?.readTransport, profileLoader: deps?.profileLoader }));
+  app.use('/api/device-mappings', createDeviceMappingsRouter({
+    readTransport: deps?.readTransport,
+    profileLoader: deps?.profileLoader,
+    esphomeEntries,
+  }));
 
   // Routes that require HA dependencies
   if (deps) {
@@ -86,18 +111,25 @@ export const createServer = (config: AppConfig, deps?: ServerDependencies): expr
     deviceEntityService.setProfileLoader(deps.profileLoader);
 
     // Run migration on startup (async, non-blocking)
-    migrationService.migrateAllOnStartup().catch((error) => {
-      logger.error({ error }, 'Entity mapping migration failed on startup');
-    });
+    migrationService
+      .migrateAllOnStartup()
+      .catch((error) => {
+        logger.error({ error }, 'Entity mapping migration failed on startup');
+      })
+      // Then re-attach mappings left on vanished device records (never throws).
+      .then(() => reassignment?.reconcile());
     const devicesDeps: DevicesRouterDependencies = {
       readTransport: deps.readTransport,
       writeClient: deps.writeClient,
       profileLoader: deps.profileLoader,
+      esphomeEntries,
+      reassignment,
     };
     app.use('/api/devices', createDevicesRouter(devicesDeps));
     app.use('/api/devices', createEntityDiscoveryRouter({
       readTransport: deps.readTransport,
       profileLoader: deps.profileLoader,
+      esphomeEntries,
     }));
     app.use('/api/devices', createHeatmapRouter({
       haConfig: config.ha,

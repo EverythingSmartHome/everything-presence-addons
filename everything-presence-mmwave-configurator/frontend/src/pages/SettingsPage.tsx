@@ -133,7 +133,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, onRoomDelete
         setDevices(epDevices);
         setProfiles(profilesRes.profiles ?? []);
         if (!selectedBackupDeviceId && epDevices.length > 0) {
-          setSelectedBackupDeviceId(epDevices[0].id);
+          // Prefer a device that has a mapping (backups and restores need one).
+          setSelectedBackupDeviceId((epDevices.find((device) => device.hasMapping) ?? epDevices[0]).id);
         }
         setError(null);
       } catch (err) {

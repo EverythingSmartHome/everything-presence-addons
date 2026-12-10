@@ -1,6 +1,7 @@
 import { Router } from 'express';
-import { EntityDiscoveryService } from '../domain/entityDiscovery';
+import { EntityDiscoveryService, EntitylessDeviceError, NonEsphomeDeviceError } from '../domain/entityDiscovery';
 import type { DeviceProfileLoader } from '../domain/deviceProfiles';
+import type { EsphomeEntryLookup } from '../domain/esphomeOwnership';
 import type { IHaReadTransport } from '../ha/readTransport';
 import type { EntityMappings } from '../domain/types';
 import { logger } from '../logger';
@@ -8,12 +9,13 @@ import { logger } from '../logger';
 export interface EntityDiscoveryRouterDependencies {
   readTransport: IHaReadTransport;
   profileLoader: DeviceProfileLoader;
+  esphomeEntries?: EsphomeEntryLookup;
 }
 
 export const createEntityDiscoveryRouter = (deps: EntityDiscoveryRouterDependencies): Router => {
   const router = Router();
   const { readTransport, profileLoader } = deps;
-  const discoveryService = new EntityDiscoveryService(readTransport, profileLoader);
+  const discoveryService = new EntityDiscoveryService(readTransport, profileLoader, deps.esphomeEntries);
 
   /**
    * GET /api/devices/:deviceId/discover-entities
@@ -40,6 +42,9 @@ export const createEntityDiscoveryRouter = (deps: EntityDiscoveryRouterDependenc
       const result = await discoveryService.discoverEntities(deviceId, profileId);
       return res.json(result);
     } catch (error) {
+      if (error instanceof EntitylessDeviceError || error instanceof NonEsphomeDeviceError) {
+        return res.status(409).json({ error: 'Entity discovery failed', message: error.message, code: error.code });
+      }
       logger.error({ error, deviceId, profileId }, 'Entity discovery failed');
       return res.status(500).json({
         error: 'Entity discovery failed',
@@ -133,6 +138,9 @@ export const createEntityDiscoveryRouter = (deps: EntityDiscoveryRouterDependenc
       const result = await discoveryService.discoverAndSave(deviceId, profileId, deviceName);
       return res.json(result);
     } catch (error) {
+      if (error instanceof EntitylessDeviceError || error instanceof NonEsphomeDeviceError) {
+        return res.status(409).json({ error: 'Discover and save failed', message: error.message, code: error.code });
+      }
       logger.error({ error, deviceId, profileId }, 'Discover and save failed');
       return res.status(500).json({
         error: 'Discover and save failed',
