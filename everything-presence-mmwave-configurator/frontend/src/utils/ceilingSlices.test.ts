@@ -43,6 +43,18 @@ test('existing ceiling Lite rooms stay in ordinary polygon mode until explicit o
   assert.equal(usesCeilingSlices('everything_presence_pro', 'ceiling', 'linked-device'), true);
 });
 
+test('disabling Lite slices keeps the layout for re-enable, while the Pro stays in slice mode', () => {
+  const layout = normalizeCeilingSliceConfig(
+    { enabled: true, sliceCount: 3, exclusionRangesMm: [{ min: -500, max: 500 }], entryRangesMm: [] }, 6000, true);
+  const disabled = JSON.parse(JSON.stringify(normalizeCeilingSliceConfig({ ...layout, enabled: false }, 6000, true)));
+  assert.equal(disabled.enabled, false);
+  assert.equal(usesCeilingSlices('everything_presence_lite', 'ceiling', 'linked-device', disabled), false);
+  assert.equal(usesCeilingSlices('everything_presence_pro', 'ceiling', 'linked-device', disabled), true);
+  const reenabled = normalizeCeilingSliceConfig({ ...normalizeCeilingSliceConfig(disabled, 6000, true), enabled: true }, 6000, true);
+  assert.equal(usesCeilingSlices('everything_presence_lite', 'ceiling', 'linked-device', reenabled), true);
+  assert.deepEqual(reenabled, layout);
+});
+
 test('unloaded or failed device reads do not serialize an explicit entry deletion', () => {
   let saved = { sliceCount: 2 };
   // Neither editing nor a persistence round trip may turn unknown entries into [].

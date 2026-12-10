@@ -219,6 +219,9 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
   const canEnableCeilingSlices = Boolean(selectedRoom?.deviceId) &&
     selectedProfile?.id === 'everything_presence_lite' &&
     selectedRoom?.devicePlacement?.mountType === 'ceiling' && !isCeilingSliceMode;
+  // Slices are opt-in on the Lite only; a ceiling-mounted Pro always uses them.
+  const canDisableCeilingSlices = Boolean(selectedRoom?.deviceId) &&
+    selectedProfile?.id === 'everything_presence_lite' && isCeilingSliceMode;
   const polygonScope = selectedRoom?.deviceId && selectedRoom.profileId
     ? JSON.stringify([selectedRoom.id, selectedRoom.deviceId, selectedRoom.profileId]) : null;
   const polygonScopeRef = useRef(polygonScope);
@@ -1266,10 +1269,26 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
     if (!canEnableCeilingSlices || !polygonZonesLoaded) return;
     if (!window.confirm(
       'Enable ceiling slices? Your existing polygons will stay on the device until Save Zones. ' +
-      'That save will replace regular zones with default slices and clear existing exclusion zones. ' +
+      'That save will replace regular zones with slices (the defaults, or the layout you used before) and replace existing exclusion zones. ' +
       'Entry zones keep their lateral bounds but expand to full depth. Review the slices before saving.',
     )) return;
     updateCeilingSliceConfig({ enabled: true });
+  };
+
+  const handleDisableCeilingSlices = () => {
+    if (!canDisableCeilingSlices || !polygonZonesLoaded) return;
+    if (!window.confirm(
+      'Disable ceiling slices? This room goes back to ordinary polygon editing, showing the zones currently on the device. ' +
+      'Nothing is written to the device until Save Zones. Your slice layout is kept if you turn ceiling slices on again.',
+    )) return;
+    // Drop any unsaved slice edit so it cannot be persisted after opting out.
+    pendingCeilingSliceConfigRef.current = null;
+    updateCeilingSliceConfig({ enabled: false });
+    setSelectedVertex(null);
+    setSelectedZoneId(null);
+    // A slice Save Zones earlier in the session may have left local polygons
+    // stale, so reload what the device actually holds.
+    setPolygonLoadAttempt(attempt => attempt + 1);
   };
 
   const handleZoneCanvasDragStateChange = (dragging: boolean) => {
@@ -2448,6 +2467,12 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
                       <div className="mb-3 text-xs text-cyan-100/80">
                         Targets are shown as clipped lateral lines. Drag slice edges to adjust left/right boundaries.
                       </div>
+                      {canDisableCeilingSlices && (
+                        <button type="button" disabled={!polygonZonesLoaded} onClick={handleDisableCeilingSlices}
+                          className="mb-3 block rounded border border-cyan-500 px-3 py-1 text-xs disabled:opacity-50">
+                          Disable ceiling slices
+                        </button>
+                      )}
                       <div className="grid grid-cols-2 gap-2">
                         <label className="text-xs">
                           <span className="mb-1 flex items-center gap-1 text-cyan-100/80">Reliable axis<HelpTooltip id="zone-slice-axis-help">Selects the device axis that provides the most reliable lateral position for ceiling slices.</HelpTooltip></span>
