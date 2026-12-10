@@ -62,12 +62,15 @@ import { describePolygonSaveFailure } from '../utils/polygonSaveResult';
 import { nextZoneId } from '../utils/zoneSlotIds';
 import {
   buildCeilingExclusionZones,
+  buildCeilingEntryZones,
   buildCeilingSliceZones,
+  ceilingPointToRoom,
   CeilingSliceConfig,
   getCeilingSliceBands,
   getCeilingSliceLineDepth,
   getCeilingSlicePosition,
   normalizeCeilingSliceConfig,
+  usesCeilingSlices,
 } from '../utils/ceilingSlices';
 
 interface ZoneEditorPageProps {
@@ -132,6 +135,10 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
     controllable: false,
   });
   const [polygonZones, setPolygonZones] = useState<ZonePolygon[]>([]);
+  const [polygonLoad, setPolygonLoad] = useState<{
+    scope: string | null; status: 'idle' | 'loading' | 'ready' | 'error'; error?: string;
+  }>({ scope: null, status: 'idle' });
+  const [polygonLoadAttempt, setPolygonLoadAttempt] = useState(0);
   const [togglingPolygonMode, setTogglingPolygonMode] = useState(false);
   const [showModeChangeConfirm, setShowModeChangeConfirm] = useState(false);
   const [recoveringPolygonZones, setRecoveringPolygonZones] = useState(false);
@@ -161,7 +168,7 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
   const isMobileCanvas = useIsMobileCanvas();
   const loadedRoomRef = useRef<string | null>(null);
   const previousRoomIdRef = useRef<string | null>(null);
-  const pendingCeilingSliceConfigRef = useRef<CeilingSliceConfig | null>(null);
+  const pendingCeilingSliceConfigRef = useRef<{ scope: string; config: CeilingSliceConfig } | null>(null);
   const ceilingSliceSaveSeqRef = useRef(0);
 
   const selectedRoom = useMemo(
@@ -205,12 +212,24 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
   const trackingMaxRangeMm = (trackingMaxRangeMeters ?? 6) * 1000;
   // A planned room (model, no device) edits its zones locally; nothing is sent.
   const isPlanned = isPlannedRoom(selectedRoom);
-  // Ceiling slices are generated for and written to a real EPP, so they stay
-  // off until a device is linked; a planned ceiling EPP edits plain zones.
-  const isCeilingSliceMode =
-    Boolean(selectedRoom?.deviceId) &&
-    selectedProfile?.id === 'everything_presence_pro' &&
-    selectedRoom?.devicePlacement?.mountType === 'ceiling';
+  const isCeilingSliceMode = usesCeilingSlices(
+    selectedProfile?.id, selectedRoom?.devicePlacement?.mountType, selectedRoom?.deviceId,
+    selectedRoom?.metadata?.ceilingSliceConfig,
+  );
+  const canEnableCeilingSlices = Boolean(selectedRoom?.deviceId) &&
+    selectedProfile?.id === 'everything_presence_lite' &&
+    selectedRoom?.devicePlacement?.mountType === 'ceiling' && !isCeilingSliceMode;
+  const polygonScope = selectedRoom?.deviceId && selectedRoom.profileId
+    ? JSON.stringify([selectedRoom.id, selectedRoom.deviceId, selectedRoom.profileId]) : null;
+  const polygonScopeRef = useRef(polygonScope);
+  polygonScopeRef.current = polygonScope;
+  useEffect(() => {
+    pendingCeilingSliceConfigRef.current = null;
+    ceilingSliceSaveSeqRef.current += 1;
+  }, [polygonScope]);
+  const polygonZonesLoaded = polygonScope !== null && polygonLoad.scope === polygonScope && polygonLoad.status === 'ready';
+  const polygonSaveBlocked = Boolean(selectedRoom?.deviceId) &&
+    (polygonModeStatus.enabled || polygonOnlyZones || isCeilingSliceMode) && !polygonZonesLoaded;
   // The coverage drawn on the canvas follows the mount alone, as in the Room
   // Builder: a ceiling sensor (planned or linked) shows its floor footprint
   // and no wall cone. Slice editing above still needs a linked device.
@@ -234,8 +253,9 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
     };
   }, [coverageFov, selectedRoom?.devicePlacement, isCeilingMount]);
   const ceilingSliceConfig = useMemo(
-    () => normalizeCeilingSliceConfig(selectedRoom?.metadata?.ceilingSliceConfig, trackingMaxRangeMm, true),
-    [selectedRoom?.metadata?.ceilingSliceConfig, trackingMaxRangeMm],
+    () => normalizeCeilingSliceConfig(selectedRoom?.metadata?.ceilingSliceConfig, trackingMaxRangeMm, true,
+      polygonZonesLoaded ? polygonZones : undefined),
+    [selectedRoom?.metadata?.ceilingSliceConfig, trackingMaxRangeMm, polygonZones, polygonZonesLoaded],
   );
   const ceilingSliceDisplayZones = useMemo(
     () => buildCeilingSliceZones(
@@ -267,7 +287,17 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
     () => buildCeilingExclusionZones(ceilingSliceConfig, deviceZoneLabels, 'device'),
     [ceilingSliceConfig, deviceZoneLabels],
   );
-  const activePolygonZones = isCeilingSliceMode ? [...ceilingSliceDisplayZones, ...ceilingExclusionDisplayZones] : polygonZones;
+  const ceilingEntryDisplayZones = useMemo(
+    () => buildCeilingEntryZones(ceilingSliceConfig, deviceZoneLabels, 'display', true, heightCoverageConfig, trackingMaxRangeMm),
+    [ceilingSliceConfig, deviceZoneLabels, heightCoverageConfig, trackingMaxRangeMm],
+  );
+  const ceilingEntryDeviceZones = useMemo(
+    () => buildCeilingEntryZones(ceilingSliceConfig, deviceZoneLabels, 'device'),
+    [ceilingSliceConfig, deviceZoneLabels],
+  );
+  const activePolygonZones = isCeilingSliceMode
+    ? [...ceilingSliceDisplayZones, ...ceilingExclusionDisplayZones, ...ceilingEntryDisplayZones]
+    : polygonZonesLoaded ? polygonZones : [];
   const savedRectangularZones = useMemo(
     () => (selectedRoom?.zones ?? []).filter((zone) => zone.enabled !== false),
     [selectedRoom?.zones],
@@ -517,6 +547,7 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
 
   // Load zone labels from device mapping when device changes
   useEffect(() => {
+    let cancelled = false;
     const loadDeviceZoneLabels = async () => {
       if (!selectedRoom?.deviceId) {
         setDeviceZoneLabels({});
@@ -525,14 +556,17 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
 
       try {
         const labels = await getZoneLabels(selectedRoom.deviceId);
+        if (cancelled) return;
         setDeviceZoneLabels(labels);
       } catch (err) {
+        if (cancelled) return;
         // Silently fail - labels are optional
         setDeviceZoneLabels({});
       }
     };
 
     loadDeviceZoneLabels();
+    return () => { cancelled = true; };
   }, [selectedRoom?.deviceId]);
 
   // Fetch existing zones from device when room is loaded
@@ -648,7 +682,10 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
     }
 
     try {
-      if (payload.kind === 'polygon') setPolygonZones(payload.zones);
+      if (payload.kind === 'polygon' && polygonScopeRef.current === polygonScope) {
+        setPolygonZones(payload.zones);
+        setPolygonLoad({ scope: polygonScope, status: 'ready' });
+      }
       // The device now matches the stored zones; don't read them straight back.
       loadedRoomRef.current = selectedRoom.id;
       const result = await updateRoom(selectedRoom.id, { metadata: clearPendingZonePushMetadata(selectedRoom.metadata) });
@@ -728,6 +765,7 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
 
   // Fetch polygon mode status when room changes
   useEffect(() => {
+    let cancelled = false;
     const loadPolygonModeStatus = async () => {
       if (!selectedRoom?.deviceId || !selectedRoom?.profileId) {
         setPolygonModeStatus({ supported: false, enabled: false, controllable: false });
@@ -755,6 +793,7 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
           entityNamePrefix,
           entityMappingsToUse
         );
+        if (cancelled) return;
         // Polygon-only firmware has no rectangle mode: never let a stale mode toggle
         // (e.g. a ghost switch entity left behind by the firmware update) push the
         // editor into rectangle mode, where all zone slots are hidden.
@@ -764,6 +803,7 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
           setPolygonModeStatus(status);
         }
       } catch (err) {
+        if (cancelled) return;
         if (polygonOnlyZones) {
           setPolygonModeStatus({ supported: true, enabled: true, controllable: false });
         } else {
@@ -773,13 +813,17 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
     };
 
     loadPolygonModeStatus();
+    return () => { cancelled = true; };
   }, [selectedRoom?.id, selectedRoom?.deviceId, selectedRoom?.profileId, selectedRoom?.entityNamePrefix, selectedRoom?.entityMappings, devices, deviceHasValidMappings, polygonOnlyZones]);
 
   // Fetch polygon zones when polygon mode is enabled
   useEffect(() => {
+    let cancelled = false;
+    setPolygonLoad({ scope: polygonScope, status: 'loading' });
+    setPolygonZones([]);
     const loadPolygonZones = async () => {
       if (!polygonModeStatus.enabled || !selectedRoom?.deviceId || !selectedRoom?.profileId) {
-        setPolygonZones([]);
+        setPolygonLoad({ scope: polygonScope, status: 'idle' });
         return;
       }
 
@@ -791,7 +835,7 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
       });
 
       if (!entityNamePrefix) {
-        setPolygonZones([]);
+        setPolygonLoad({ scope: polygonScope, status: 'error', error: 'Device entity name prefix not found. Check entity mappings.' });
         return;
       }
 
@@ -804,37 +848,26 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
           entityNamePrefix,
           entityMappingsToUse
         );
+        if (cancelled) return;
+        if (!Array.isArray(zones)) throw new Error('Invalid polygon response');
         setPolygonZones(zones);
+        setPolygonLoad({ scope: polygonScope, status: 'ready' });
       } catch (err) {
+        if (cancelled) return;
         setPolygonZones([]);
+        setPolygonLoad({ scope: polygonScope, status: 'error', error: 'Could not load device polygons. Retry before editing or saving zones.' });
       }
     };
 
     loadPolygonZones();
-  }, [polygonModeStatus.enabled, selectedRoom?.id, selectedRoom?.deviceId, selectedRoom?.profileId, selectedRoom?.entityNamePrefix, selectedRoom?.entityMappings, devices, deviceHasValidMappings]);
+    return () => { cancelled = true; };
+  }, [polygonModeStatus.enabled, polygonScope, selectedRoom?.id, selectedRoom?.deviceId, selectedRoom?.profileId,
+    selectedRoom?.entityNamePrefix, selectedRoom?.entityMappings, devices, deviceHasValidMappings,
+    selectedDeviceMapping?.esphomeNodeName, selectedDevice?.entityNamePrefix, polygonLoadAttempt]);
 
-  // Transform device-relative coordinates to room coordinates (keeping for reference, but not used since we get props)
-  const deviceToRoom = (deviceX: number, deviceY: number) => {
-    if (!selectedRoom?.devicePlacement) {
-      return { x: deviceX, y: deviceY };
-    }
-
-    const { x, y, rotationDeg } = selectedRoom.devicePlacement;
-    // Use device rotation as-is (device coordinates have 0° = right)
-    const angleRad = ((rotationDeg ?? 0) * Math.PI) / 180;
-    const cos = Math.cos(angleRad);
-    const sin = Math.sin(angleRad);
-
-    // Rotate around origin
-    const rotatedX = deviceX * cos - deviceY * sin;
-    const rotatedY = deviceX * sin + deviceY * cos;
-
-    // Translate by device position
-    return {
-      x: rotatedX + x,
-      y: rotatedY + y,
-    };
-  };
+  // Target overlay only: saved slice polygons remain in device coordinates.
+  const deviceToRoom = (deviceX: number, deviceY: number) =>
+    ceilingPointToRoom(deviceX, deviceY, selectedRoom?.devicePlacement, installationAngle);
 
   // Use target positions from props
   const targetPositions = propTargetPositions;
@@ -857,6 +890,7 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
   };
 
   const handlePolygonZonesChange = (nextZones: ZonePolygon[]) => {
+    if (!polygonZonesLoaded) return;
     if (isCeilingSliceMode) {
       const getPolygonLateralRange = (zone: ZonePolygon) => {
         const values = zone.vertices
@@ -891,12 +925,21 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
         }
       }
 
+      const entryRangesMm = [...(ceilingSliceConfig.entryRangesMm ?? [])];
+      for (const zone of nextZones.filter(zone => zone.type === 'entry')) {
+        const slot = Number(zone.id.match(/(\d+)$/)?.[1]);
+        const range = getPolygonLateralRange(zone);
+        const index = entryRangesMm.findIndex(entry => entry.slot === slot);
+        if (index >= 0 && range) entryRangesMm[index] = { slot, ...range };
+      }
+
       updateCeilingSliceConfig({
         lateralMinMm: Math.min(...lateralRangesMm.map((range) => range.min)),
         lateralMaxMm: Math.max(...lateralRangesMm.map((range) => range.max)),
         lateralBreakpointsMm: undefined,
         lateralRangesMm,
         exclusionRangesMm: exclusionRangesMm.slice(0, zoneLimits.maxExclusionZones),
+        entryRangesMm,
       }, { persist: false });
       return;
     }
@@ -1066,7 +1109,9 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
         );
       }
 
+      if (polygonScopeRef.current !== polygonScope) return;
       setPolygonZones(convertedZones);
+      setPolygonLoad({ scope: polygonScope, status: 'ready' });
       setPolygonModeStatus((current) => ({ ...current, supported: true, enabled: true }));
       setWarning(`Recovered ${convertedZones.length} polygon zone${convertedZones.length === 1 ? '' : 's'} from saved rectangular data.`);
     } catch (err) {
@@ -1074,7 +1119,7 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
     } finally {
       setRecoveringPolygonZones(false);
     }
-  }, [deviceZoneLabels, resolveZoneRestoreContext, savedRectangularZones]);
+  }, [deviceZoneLabels, resolveZoneRestoreContext, savedRectangularZones, polygonScope]);
 
   const handleRestoreLatestZoneBackup = useCallback(async () => {
     if (!latestZoneBackup) {
@@ -1108,10 +1153,13 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
         context.entityNamePrefix ?? undefined,
         context.entityMappings,
       );
+      if (polygonScopeRef.current !== polygonScope) return;
       setPolygonZones(restoredZones);
+      setPolygonLoad({ scope: polygonScope, status: 'ready' });
       setPolygonModeStatus((current) => ({ ...current, supported: true, enabled: true }));
       clearCache(context.deviceId);
       const labels = await getZoneLabels(context.deviceId);
+      if (polygonScopeRef.current !== polygonScope) return;
       setDeviceZoneLabels(labels);
 
       if (result.warnings && result.warnings.length > 0) {
@@ -1124,7 +1172,7 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
     } finally {
       setRecoveringPolygonZones(false);
     }
-  }, [clearCache, latestZoneBackup, resolveZoneRestoreContext]);
+  }, [clearCache, latestZoneBackup, resolveZoneRestoreContext, polygonScope]);
 
   useEffect(() => {
     const shouldCheckBackups =
@@ -1165,8 +1213,10 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
     };
   }, [polygonModeStatus.enabled, polygonOnlyZones, polygonZones.length, selectedRoom?.deviceId]);
 
-  const persistCeilingSliceConfig = useCallback(async (config: CeilingSliceConfig | null = pendingCeilingSliceConfigRef.current) => {
-    if (!selectedRoom || !config) return;
+  const persistCeilingSliceConfig = useCallback(async (pending = pendingCeilingSliceConfigRef.current) => {
+    if (!selectedRoom || !pending || pending.scope !== polygonScope ||
+        polygonScopeRef.current !== polygonScope || !polygonZonesLoaded) return;
+    const { config } = pending;
     pendingCeilingSliceConfigRef.current = null;
     const saveSeq = ++ceilingSliceSaveSeqRef.current;
     const metadata = {
@@ -1180,16 +1230,18 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
         setRooms((prev) => prev.map((room) => (room.id === selectedRoom.id ? result.room : room)));
       }
     } catch (err) {
-      pendingCeilingSliceConfigRef.current = config;
-      setError(err instanceof Error ? err.message : 'Failed to update ceiling slice settings');
+      if (polygonScopeRef.current === pending.scope && saveSeq === ceilingSliceSaveSeqRef.current) {
+        pendingCeilingSliceConfigRef.current = pending;
+        setError(err instanceof Error ? err.message : 'Failed to update ceiling slice settings');
+      }
     }
-  }, [selectedRoom]);
+  }, [selectedRoom, polygonScope, polygonZonesLoaded]);
 
   const updateCeilingSliceConfig = (
     updates: Partial<CeilingSliceConfig>,
     options: { persist?: boolean } = {},
   ) => {
-    if (!selectedRoom) return;
+    if (!selectedRoom || !polygonScope || !polygonZonesLoaded) return;
     const nextConfig = normalizeCeilingSliceConfig(
       { ...ceilingSliceConfig, ...updates },
       trackingMaxRangeMm,
@@ -1204,10 +1256,20 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
     };
     setRooms((prev) => prev.map((room) => (room.id === selectedRoom.id ? nextRoom : room)));
     if (options.persist === false) {
-      pendingCeilingSliceConfigRef.current = nextConfig;
+      pendingCeilingSliceConfigRef.current = { scope: polygonScope, config: nextConfig };
     } else {
-      void persistCeilingSliceConfig(nextConfig);
+      void persistCeilingSliceConfig({ scope: polygonScope, config: nextConfig });
     }
+  };
+
+  const handleEnableCeilingSlices = () => {
+    if (!canEnableCeilingSlices || !polygonZonesLoaded) return;
+    if (!window.confirm(
+      'Enable ceiling slices? Your existing polygons will stay on the device until Save Zones. ' +
+      'That save will replace regular zones with default slices and clear existing exclusion zones. ' +
+      'Entry zones keep their lateral bounds but expand to full depth. Review the slices before saving.',
+    )) return;
+    updateCeilingSliceConfig({ enabled: true });
   };
 
   const handleZoneCanvasDragStateChange = (dragging: boolean) => {
@@ -1276,22 +1338,12 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
         newEnabled,
         entityMappingsToUse
       );
+      if (polygonScopeRef.current !== polygonScope) return;
+      setPolygonLoad({ scope: polygonScope, status: 'idle' });
+      setPolygonZones([]);
       setPolygonModeStatus({ ...polygonModeStatus, enabled: newEnabled });
-
-      // Clear zones state when switching modes
-      if (newEnabled) {
-        // Switching to polygon mode - fetch polygon zones
-        const zones = await fetchPolygonZonesFromDevice(
-          selectedRoom.deviceId,
-          selectedRoom.profileId,
-          entityNamePrefix,
-          entityMappingsToUse
-        );
-        setPolygonZones(zones);
-      } else {
-        // Switching to rectangle mode - clear polygon zones
-        setPolygonZones([]);
-      }
+      // The room-scoped loader fetches the new mode; avoid a second, unguarded fetch.
+      if (newEnabled) setPolygonLoadAttempt(attempt => attempt + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to toggle polygon mode');
     } finally {
@@ -1350,6 +1402,10 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
 
   const handleSaveZones = async () => {
     if (!selectedRoom) return;
+    if (polygonSaveBlocked) {
+      setError('Load the current room\'s device polygons before saving zones.');
+      return;
+    }
     if (isCeilingSliceMode && !polygonModeStatus.enabled) {
       setError('Ceiling slice zones require polygon mode. Enable polygon mode before saving slices to the device.');
       return;
@@ -1360,7 +1416,8 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
     const maxRangeMm = maxRangeMeters * 1000;
 
     const rectZones = (selectedRoom.zones ?? []).filter(zone => isZoneAvailable(zone));
-    const zonesToWrite = isCeilingSliceMode ? [...ceilingSliceDeviceZones, ...ceilingExclusionDeviceZones] : polygonZones;
+    const zonesToWrite = isCeilingSliceMode
+      ? [...ceilingSliceDeviceZones, ...ceilingExclusionDeviceZones, ...ceilingEntryDeviceZones] : polygonZones;
     const outOfRangeZones = isCeilingSliceMode
       ? []
       : getOutOfRangeZones(
@@ -1826,7 +1883,7 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
             <button
               type="button"
               onClick={handleSaveZones}
-              disabled={saving || !selectedRoom}
+              disabled={saving || !selectedRoom || polygonSaveBlocked}
               className="min-h-[40px] rounded-lg bg-aqua-600 px-3 text-xs font-bold text-white shadow-lg shadow-aqua-500/20 disabled:opacity-50"
             >
               {saving ? 'Saving' : 'Save'}
@@ -1912,7 +1969,7 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
       <div className="absolute top-6 right-6 z-40 hidden flex-col items-end gap-2 md:flex">
         <button
           onClick={handleSaveZones}
-          disabled={saving}
+          disabled={saving || polygonSaveBlocked}
           className="rounded-xl bg-gradient-to-r from-aqua-600 to-aqua-500 px-6 py-2.5 text-sm font-bold text-white shadow-lg shadow-aqua-500/30 transition-all hover:shadow-xl hover:shadow-aqua-500/40 disabled:opacity-50 active:scale-95 flex items-center gap-2"
         >
           {saving && (
@@ -1986,6 +2043,7 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
             polygonZones={activePolygonZones}
             onPolygonZonesChange={handlePolygonZonesChange}
             polygonMode={polygonModeStatus.enabled}
+            polygonReadOnly={!polygonZonesLoaded}
             polygonLateralOnlyAxis={isCeilingSliceMode ? ceilingSliceConfig.axis : undefined}
             selectedId={selectedZoneId}
             onSelect={(id) => setSelectedZoneId(id)}
@@ -2368,8 +2426,24 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
               {/* Polygon Mode Zone List */}
               {polygonModeStatus.enabled ? (
                 <div className="p-4 space-y-3">
-                  {isCeilingSliceMode && (
+                  {!polygonZonesLoaded && (
+                    <div className="rounded-lg border border-amber-500/40 bg-amber-600/10 p-3 text-sm text-amber-100" role="status">
+                      {polygonLoad.scope === polygonScope && polygonLoad.status === 'error'
+                        ? polygonLoad.error : 'Loading device polygons before editing or saving zones…'}
+                      <button type="button" className="ml-2 underline" onClick={() => setPolygonLoadAttempt(attempt => attempt + 1)}>Retry</button>
+                    </div>
+                  )}
+                  {canEnableCeilingSlices && (
                     <div className="rounded-lg border border-cyan-500/40 bg-cyan-600/10 p-3 text-sm text-cyan-100">
+                      Existing Lite polygons are kept as-is. Ceiling slices are optional and replace regular/exclusion zones on the next Save Zones.
+                      <button type="button" disabled={!polygonZonesLoaded} onClick={handleEnableCeilingSlices}
+                        className="mt-2 block rounded border border-cyan-500 px-3 py-1 disabled:opacity-50">
+                        Enable ceiling slices
+                      </button>
+                    </div>
+                  )}
+                  {isCeilingSliceMode && (
+                    <fieldset disabled={!polygonZonesLoaded} className="rounded-lg border border-cyan-500/40 bg-cyan-600/10 p-3 text-sm text-cyan-100">
                       <div className="mb-2 font-semibold">Ceiling Slice Mode</div>
                       <div className="mb-3 text-xs text-cyan-100/80">
                         Targets are shown as clipped lateral lines. Drag slice edges to adjust left/right boundaries.
@@ -2458,7 +2532,22 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
                       >
                         + Exclusion ({ceilingSliceConfig.exclusionRangesMm?.length ?? 0}/{zoneLimits.maxExclusionZones})
                       </button>
-                    </div>
+                      {zoneLimits.maxEntryZones > 0 && <button
+                        type="button"
+                        onClick={() => {
+                          const existing = ceilingSliceConfig.entryRangesMm ?? [];
+                          const slot = Array.from({ length: zoneLimits.maxEntryZones }, (_, i) => i + 1)
+                            .find(candidate => !existing.some(entry => entry.slot === candidate));
+                          if (slot === undefined) return;
+                          const width = Math.max(300, (ceilingSliceConfig.lateralMaxMm - ceilingSliceConfig.lateralMinMm) / 8);
+                          void updateCeilingSliceConfig({ entryRangesMm: [...existing, { slot, min: -width / 2, max: width / 2 }] });
+                        }}
+                        disabled={(ceilingSliceConfig.entryRangesMm?.length ?? 0) >= zoneLimits.maxEntryZones}
+                        className="mt-3 w-full rounded-md border border-emerald-500/50 bg-emerald-600/20 px-3 py-2 text-xs font-semibold text-emerald-100 transition hover:bg-emerald-600/30 disabled:opacity-40"
+                      >
+                        + Entry ({ceilingSliceConfig.entryRangesMm?.length ?? 0}/{zoneLimits.maxEntryZones})
+                      </button>}
+                    </fieldset>
                   )}
                   {/* Add Zone Buttons */}
                   {!isCeilingSliceMode && <div className="flex flex-wrap gap-2 pb-3 border-b border-slate-700/50">
@@ -2475,7 +2564,7 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
                         setPolygonZones([...polygonZones, newZone]);
                         setSelectedZoneId(newZone.id);
                       }}
-                      disabled={polygonZones.filter(z => z.type === 'regular').length >= zoneLimits.maxZones}
+                      disabled={!polygonZonesLoaded || polygonZones.filter(z => z.type === 'regular').length >= zoneLimits.maxZones}
                       className="flex-1 rounded-lg border border-blue-500/50 bg-blue-600/20 px-3 py-2 text-xs font-semibold text-blue-100 transition-all hover:bg-blue-600/30 disabled:opacity-40 disabled:cursor-not-allowed"
                     >
                       + Zone ({polygonZones.filter(z => z.type === 'regular').length}/{zoneLimits.maxZones})
@@ -2493,7 +2582,7 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
                         setPolygonZones([...polygonZones, newZone]);
                         setSelectedZoneId(newZone.id);
                       }}
-                      disabled={polygonZones.filter(z => z.type === 'exclusion').length >= zoneLimits.maxExclusionZones}
+                      disabled={!polygonZonesLoaded || polygonZones.filter(z => z.type === 'exclusion').length >= zoneLimits.maxExclusionZones}
                       className="flex-1 rounded-lg border border-rose-500/50 bg-rose-600/20 px-3 py-2 text-xs font-semibold text-rose-100 transition-all hover:bg-rose-600/30 disabled:opacity-40 disabled:cursor-not-allowed"
                     >
                       + Exclusion ({polygonZones.filter(z => z.type === 'exclusion').length}/{zoneLimits.maxExclusionZones})
@@ -2511,7 +2600,7 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
                         setPolygonZones([...polygonZones, newZone]);
                         setSelectedZoneId(newZone.id);
                       }}
-                      disabled={polygonZones.filter(z => z.type === 'entry').length >= zoneLimits.maxEntryZones}
+                      disabled={!polygonZonesLoaded || polygonZones.filter(z => z.type === 'entry').length >= zoneLimits.maxEntryZones}
                       className="flex-1 rounded-lg border border-emerald-500/50 bg-emerald-600/20 px-3 py-2 text-xs font-semibold text-emerald-100 transition-all hover:bg-emerald-600/30 disabled:opacity-40 disabled:cursor-not-allowed"
                     >
                       + Entry ({polygonZones.filter(z => z.type === 'entry').length}/{zoneLimits.maxEntryZones})
@@ -2584,6 +2673,14 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
                                   setSelectedZoneId(activePolygonZones[0]?.id ?? null);
                                   return;
                                 }
+                                if (isCeilingSliceMode && polygon.type === 'entry') {
+                                  const slot = Number(polygon.id.match(/(\d+)$/)?.[1]);
+                                  void updateCeilingSliceConfig({
+                                    entryRangesMm: (ceilingSliceConfig.entryRangesMm ?? []).filter(entry => entry.slot !== slot),
+                                  });
+                                  setSelectedZoneId(null);
+                                  return;
+                                }
                                 const newZones = polygonZones.filter(z => z.id !== polygon.id);
                                 // Renumber zones of the same type
                                 let regularIdx = 1, exclusionIdx = 1, entryIdx = 1;
@@ -2598,7 +2695,8 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
                                 }
                               }}
                               className="rounded-lg border border-slate-600 bg-slate-700/50 px-2 py-1 text-xs text-slate-300 transition-all hover:bg-rose-600/30 hover:border-rose-500 hover:text-rose-200"
-                              style={{ display: isCeilingSliceMode && polygon.type !== 'exclusion' ? 'none' : undefined }}
+                              style={{ display: isCeilingSliceMode && polygon.type === 'regular' ? 'none' : undefined }}
+                              disabled={!polygonZonesLoaded}
                             >
                               Delete
                             </button>
@@ -2621,12 +2719,13 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
                                   : 'border-emerald-600/50 bg-emerald-950/50 focus:border-emerald-400'
                               }`}
                               value={deviceZoneLabels[polygon.id] ?? polygon.label ?? ''}
+                              disabled={!polygonZonesLoaded}
                               onClick={(e) => e.stopPropagation()}
                               onChange={(e) => {
                                 const newLabel = e.target.value || undefined;
                                 // Update both local polygon state and deviceZoneLabels
-                                const updated = { ...polygon, label: newLabel };
-                                setPolygonZones(polygonZones.map(z => z.id === polygon.id ? updated : z));
+                                // A generated slice is in display space; update only the label.
+                                setPolygonZones(polygonZones.map(z => z.id === polygon.id ? { ...z, label: newLabel } : z));
                                 setDeviceZoneLabels(prev => {
                                   const next = { ...prev };
                                   if (newLabel) {

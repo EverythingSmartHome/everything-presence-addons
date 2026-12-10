@@ -33,6 +33,7 @@ import {
   getCeilingSliceLineDepth,
   getCeilingSlicePosition,
   normalizeCeilingSliceConfig,
+  usesCeilingSlices,
 } from '../utils/ceilingSlices';
 import { resolveLoadedRoomSelection } from '../utils/roomSelection';
 import {
@@ -411,11 +412,10 @@ export const RoomBuilderPage: React.FC<RoomBuilderPageProps> = ({
   const effectiveCoverageMaxRangeMeters = coverageFov?.maxRangeMeters ?? selectedProfile?.limits?.maxRangeMeters;
 
   const isCeilingMount = selectedRoom?.devicePlacement?.mountType === 'ceiling';
-  // Ceiling slices belong to a real EPP; off until a device is linked.
-  const isCeilingSliceMode =
-    Boolean(selectedRoom?.deviceId) &&
-    selectedProfile?.id === 'everything_presence_pro' &&
-    selectedRoom?.devicePlacement?.mountType === 'ceiling';
+  const isCeilingSliceMode = usesCeilingSlices(
+    selectedProfile?.id, selectedRoom?.devicePlacement?.mountType, selectedRoom?.deviceId,
+    selectedRoom?.metadata?.ceilingSliceConfig,
+  );
   const trackingMaxRangeMm = (selectedProfile?.limits?.maxRangeMeters ?? 6) * 1000;
   const ceilingSliceConfig = useMemo(
     () => normalizeCeilingSliceConfig(selectedRoom?.metadata?.ceilingSliceConfig, trackingMaxRangeMm, true),
