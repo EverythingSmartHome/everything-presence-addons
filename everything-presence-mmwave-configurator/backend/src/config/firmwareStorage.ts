@@ -250,6 +250,45 @@ export const firmwareStorage = {
   },
 
   /**
+   * Move a device's cached firmware to another device id. Each entry's folder is moved to
+   * <new>/<token> when that folder is free, and its paths are rewritten; otherwise the files
+   * stay where they are (paths are absolute, so they are still served). Manifests use
+   * relative binary paths, so no file content changes. Returns how many entries moved.
+   */
+  rekeyDevice: (oldDeviceId: string, newDeviceId: string): number => {
+    const index = readCacheIndex();
+    let changed = 0;
+    for (const entry of index.entries) {
+      // Entries already re-keyed are revisited so paths left stale by an interrupted
+      // earlier run (folder moved, index not yet written) are repaired.
+      if (entry.deviceId !== oldDeviceId && entry.deviceId !== newDeviceId) continue;
+      const fromDir = path.join(FIRMWARE_CACHE_DIR, oldDeviceId, entry.token);
+      const toDir = path.join(FIRMWARE_CACHE_DIR, newDeviceId, entry.token);
+      const rebase = (p: string) => (p.startsWith(fromDir + path.sep) ? toDir + p.slice(fromDir.length) : p);
+      const before = JSON.stringify(entry);
+
+      if (entry.deviceId === oldDeviceId && fs.existsSync(fromDir) && !fs.existsSync(toDir)) {
+        try {
+          fs.mkdirSync(path.dirname(toDir), { recursive: true });
+          fs.renameSync(fromDir, toDir);
+        } catch (error) {
+          logger.warn({ error, fromDir, toDir }, 'Could not move firmware cache folder; keeping files in place');
+        }
+      }
+      // Point paths at wherever the folder now is: rebase only when the files are at the
+      // destination and no longer at the source, so physical files are never lost track of.
+      if (fs.existsSync(toDir) && !fs.existsSync(fromDir)) {
+        entry.manifestPath = rebase(entry.manifestPath);
+        entry.binaryPaths = entry.binaryPaths.map(rebase);
+      }
+      entry.deviceId = newDeviceId;
+      if (JSON.stringify(entry) !== before) changed += 1;
+    }
+    if (changed > 0) writeCacheIndex(index);
+    return changed;
+  },
+
+  /**
    * Get firmware settings
    */
   getSettings: (): FirmwareSettings => readSettings(),

@@ -80,6 +80,17 @@ export const discoverEntities = async (
 
   if (!res.ok) {
     const text = await res.text();
+    if (res.status === 409) {
+      // e.g. DEVICE_HAS_NO_ENTITIES: show the backend's explanation as-is.
+      try {
+        const body = JSON.parse(text) as { message?: unknown };
+        if (typeof body.message === 'string' && body.message) {
+          throw new Error(body.message);
+        }
+      } catch (err) {
+        if (!(err instanceof SyntaxError)) throw err;
+      }
+    }
     throw new Error(`Discovery failed: ${res.status} ${res.statusText} - ${text}`);
   }
 

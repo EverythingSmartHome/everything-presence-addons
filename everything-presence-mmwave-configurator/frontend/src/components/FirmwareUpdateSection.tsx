@@ -65,6 +65,18 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
 
   const buildConfigUnavailableMessage =
     'Device build config not available. Firmware updates are disabled to prevent mismatched installs.';
+  // Shown for a device-registry entry with no entities (usually a stale duplicate of a live device).
+  const entitylessDeviceMessage =
+    'Home Assistant has no entities for this device entry. It is probably an old or duplicate entry; select the device entry that has entities.';
+  // Shown for another integration's record of the sensor (e.g. a network scanner).
+  const nonEsphomeDeviceMessage =
+    'This device entry does not belong to the ESPHome integration (for example a network-scanner entry). Select the ESPHome device entry.';
+  const unusableDeviceMessage = (device: DiscoveredDevice | undefined): string | null =>
+    device?.isEsphomeDevice === false
+      ? nonEsphomeDeviceMessage
+      : device?.hasEntities === false
+        ? entitylessDeviceMessage
+        : null;
   const onErrorRef = useRef(onError);
   const onSuccessRef = useRef(onSuccess);
   useEffect(() => {
@@ -498,6 +510,11 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
     const device = effectiveOverride ?? devices.find((d) => d.id === selectedDeviceId);
     if (!device) {
       onError('Please select a device');
+      return;
+    }
+    const unusable = unusableDeviceMessage(device);
+    if (unusable) {
+      onError(unusable);
       return;
     }
 
@@ -1482,6 +1499,15 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
         setDevices(epDevices);
 
         const refreshed = epDevices.find((d) => d.id === device.id);
+        const refreshedUnusable = unusableDeviceMessage(refreshed);
+        if (refreshedUnusable) {
+          // A stale duplicate or another integration's entry never reports the new
+          // firmware, so stop now instead of waiting for the full timeout.
+          setBridgePhase('error');
+          setBridgeStatusMessage(refreshedUnusable);
+          hadError = true;
+          return;
+        }
         const refreshedVersion = refreshed?.firmwareVersion ?? null;
         if (refreshedVersion) {
           setBridgeStatusMessage(`We see firmware v${refreshedVersion}.`);

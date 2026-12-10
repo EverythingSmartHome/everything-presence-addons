@@ -78,6 +78,20 @@ export class DeviceApiStorage {
     });
   }
 
+  /**
+   * Move a device's connection details to another id. Never overwrites details the
+   * target already has. Returns true when something moved.
+   */
+  rekeyDevice(oldDeviceId: string, newDeviceId: string): boolean {
+    const store = this.read();
+    const current = store.devices[oldDeviceId];
+    if (!current || store.devices[newDeviceId]) return false;
+    store.devices[newDeviceId] = current;
+    delete store.devices[oldDeviceId];
+    this.write(store);
+    return true;
+  }
+
   private update(deviceId: string, fn: (current: DeviceApiConnection) => DeviceApiConnection): void {
     const store = this.read();
     const next = fn(store.devices[deviceId] ?? {});

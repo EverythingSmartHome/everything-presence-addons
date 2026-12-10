@@ -1,5 +1,7 @@
 import { Router } from 'express';
 import { DeviceDiscoveryService } from '../domain/deviceDiscovery';
+import type { EsphomeEntryLookup } from '../domain/esphomeOwnership';
+import type { DeviceReassignmentService } from '../domain/deviceReassignment';
 import { DeviceProfileLoader, resolveZoneLimits } from '../domain/deviceProfiles';
 import type { IHaReadTransport } from '../ha/readTransport';
 import type { IHaWriteClient } from '../ha/writeClient';
@@ -17,13 +19,16 @@ export interface DevicesRouterDependencies {
   readTransport: IHaReadTransport;
   writeClient: IHaWriteClient;
   profileLoader: DeviceProfileLoader;
+  esphomeEntries?: EsphomeEntryLookup;
+  /** Re-attaches mappings left on vanished device records before devices are listed. */
+  reassignment?: Pick<DeviceReassignmentService, 'reconcileThrottled'>;
 }
 
 export const createDevicesRouter = (deps: DevicesRouterDependencies): Router => {
   const router = Router();
   const { readTransport, writeClient, profileLoader } = deps;
 
-  const discovery = new DeviceDiscoveryService(readTransport);
+  const discovery = new DeviceDiscoveryService(readTransport, undefined, { esphomeEntries: deps.esphomeEntries });
   const zoneWriter = new ZoneWriter(writeClient);
   const zoneReader = new ZoneReader(readTransport);
   const readinessLogThrottle = new Map<string, number>();
@@ -110,6 +115,8 @@ export const createDevicesRouter = (deps: DevicesRouterDependencies): Router => 
   };
 
   router.get('/', async (_req, res) => {
+    // Throttled and never throws; moves data only on complete registry evidence.
+    await deps.reassignment?.reconcileThrottled();
     const devices = await discovery.discover();
     res.json({ devices });
   });

@@ -3,7 +3,9 @@ import {
   downloadDebugBundle,
   fetchDebugStatus,
   fetchMappingDiagnostics,
+  reassignDeviceMapping,
   type DebugStatus,
+  type DeviceMappingDiagnosis,
   type MappingDiagnosticsResponse,
 } from '../api/debug';
 import {
@@ -20,6 +22,13 @@ const STATUS_LABELS: Record<string, string> = {
   wrong_device: 'on another device',
   disabled: 'disabled',
   unavailable: 'unavailable',
+};
+
+const REASSIGN_BLOCKED_TEXT: Record<string, string> = {
+  no_entity_evidence: 'None of its mapped entities exist any more, so it cannot be matched automatically.',
+  no_candidate: 'No ESPHome device owns its mapped entities.',
+  multiple_candidates: 'More than one device matches, so it was not moved automatically.',
+  target_has_mapping: 'The matching device already has its own mapping, which is never overwritten.',
 };
 
 const stopReasonText = (status: DebugStatus): string => {
@@ -39,7 +48,8 @@ const stopReasonText = (status: DebugStatus): string => {
 export const TroubleshootingCard: React.FC = () => {
   const capture = useSyncExternalStore(subscribeDebugCapture, getDebugCaptureState);
   const [status, setStatus] = useState<DebugStatus | null>(null);
-  const [busy, setBusy] = useState<'start' | 'stop' | 'download' | 'diagnostics' | null>(null);
+  const [busy, setBusy] = useState<'start' | 'stop' | 'download' | 'diagnostics' | 'reassign' | null>(null);
+  const [reassignTargets, setReassignTargets] = useState<Record<string, string>>({});
   const [includeNetworkDetails, setIncludeNetworkDetails] = useState(false);
   const [diagnostics, setDiagnostics] = useState<MappingDiagnosticsResponse | null>(null);
   const [message, setMessage] = useState<{ kind: 'error' | 'success'; text: string } | null>(null);
@@ -96,10 +106,45 @@ export const TroubleshootingCard: React.FC = () => {
       setDiagnostics(await fetchMappingDiagnostics());
     });
 
+  const reassignTargetFor = (device: DeviceMappingDiagnosis): string =>
+    device.reassignment?.pendingReassignTo ??
+    reassignTargets[device.deviceId] ??
+    device.suggestedDeviceId ??
+    device.reassignment?.eligibleDevices.find((d) => !d.hasMapping)?.id ??
+    '';
+
+  const handleReassign = (device: DeviceMappingDiagnosis) => {
+    const targetId = reassignTargetFor(device);
+    const target = device.reassignment?.eligibleDevices.find((d) => d.id === targetId) ??
+      (targetId && targetId === device.reassignment?.pendingReassignTo ? { id: targetId, name: targetId } : undefined);
+    if (!target) return;
+    const confirmed = window.confirm(
+      `Move the entity mapping, zone backups, rooms and saved connection details of "${
+        device.deviceName || device.deviceId
+      }" to "${target.name}"? The old mapping file is kept as a .migrated copy.`,
+    );
+    if (!confirmed) return;
+    void run('reassign', async () => {
+      const result = await reassignDeviceMapping(device.deviceId, target.id);
+      setDiagnostics(await fetchMappingDiagnostics());
+      setMessage({
+        kind: 'success',
+        text: result.needsResync
+          ? `Moved "${device.deviceName || device.deviceId}" to "${target.name}". Some entities did not belong to that device and were cleared: run Re-sync Entities for its room.`
+          : `Moved "${device.deviceName || device.deviceId}" to "${target.name}".`,
+      });
+    });
+  };
+
   const active = capture.active || Boolean(status?.active);
   const remainingMs = status?.expiresAt ? Date.parse(status.expiresAt) - Date.now() : 0;
   const problemDevices = diagnostics?.diagnostics.devices.filter(
-    (d) => d.entities.some((e) => e.status !== 'ok') || d.missingRequiredKeys.length > 0 || d.deviceFound === false,
+    (d) =>
+      d.entities.some((e) => e.status !== 'ok') ||
+      d.missingRequiredKeys.length > 0 ||
+      d.deviceFound === false ||
+      Boolean(d.reassignment) ||
+      Boolean(d.needsResync),
   );
 
   return (
@@ -225,6 +270,68 @@ export const TroubleshootingCard: React.FC = () => {
                 <div className="font-semibold text-amber-100">{device.deviceName || device.deviceId}</div>
                 {device.deviceFound === false && (
                   <div className="text-xs text-amber-200">Device no longer exists in Home Assistant.</div>
+                )}
+                {device.needsResync && (
+                  <div className="text-xs text-amber-200">
+                    This mapping was moved from a replaced device entry and some entities were cleared. Run Re-sync
+                    Entities for its room.
+                  </div>
+                )}
+                {device.reassignment?.pendingReassignTo && (
+                  <div className="text-xs text-amber-200">
+                    A move of this device's data has started but did not finish. Retry it to complete the move; it
+                    cannot be sent to a different device.
+                  </div>
+                )}
+                {device.reassignment?.orphan === 'not_esphome' && (
+                  <div className="text-xs text-amber-200">
+                    This Home Assistant device entry no longer belongs to the ESPHome integration.
+                  </div>
+                )}
+                {device.reassignment && (
+                  <div className="mt-2 space-y-1 text-xs text-slate-300">
+                    {device.reassignment.blockedReason && (
+                      <div>{REASSIGN_BLOCKED_TEXT[device.reassignment.blockedReason] ?? device.reassignment.blockedReason}</div>
+                    )}
+                    {device.reassignment.eligibleDevices.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          disabled={Boolean(device.reassignment.pendingReassignTo)}
+                          className="rounded border border-slate-600 bg-slate-800 px-2 py-1 text-xs text-white"
+                          value={reassignTargetFor(device)}
+                          onChange={(e) =>
+                            setReassignTargets((prev) => ({ ...prev, [device.deviceId]: e.target.value }))
+                          }
+                        >
+                          {device.reassignment.eligibleDevices.map((d) => (
+                            <option
+                              key={d.id}
+                              value={d.id}
+                              disabled={d.hasMapping && d.id !== device.reassignment?.pendingReassignTo}
+                            >
+                              {d.name}
+                              {d.id === device.suggestedDeviceId ? ' (owns its entities)' : ''}
+                              {d.hasMapping ? ' (already mapped)' : ''}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => handleReassign(device)}
+                          disabled={busy !== null || !reassignTargetFor(device)}
+                          className="rounded-lg border border-amber-500/60 px-2 py-1 text-xs font-semibold text-amber-100 hover:bg-amber-500/10 disabled:opacity-50"
+                        >
+                          {busy === 'reassign'
+                            ? 'Moving...'
+                            : device.reassignment.pendingReassignTo
+                              ? 'Finish move'
+                              : 'Reassign to…'}
+                        </button>
+                      </div>
+                    ) : (
+                      <div>No ESPHome device of the same model is available to move it to.</div>
+                    )}
+                  </div>
                 )}
                 {device.missingRequiredKeys.length > 0 && (
                   <div className="text-xs text-amber-200">Required but unmapped: {device.missingRequiredKeys.join(', ')}</div>

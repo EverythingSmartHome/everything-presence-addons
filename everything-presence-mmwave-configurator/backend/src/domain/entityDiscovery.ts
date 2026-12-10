@@ -1,6 +1,6 @@
 ﻿import type { IHaReadTransport } from '../ha/readTransport';
 import type { EntityRegistryEntry } from '../ha/types';
-import type { DeviceRegistryEntry } from '../ha/readTransport';
+import { readEntityRegistryDetailed, type DeviceRegistryEntry } from '../ha/readTransport';
 import type { DeviceProfile, DeviceProfileLoader } from './deviceProfiles';
 import type { EntityMappings, ZoneEntitySet, TargetEntitySet } from './types';
 import { deviceMappingStorage, DeviceMapping, parseFirmwareVersion } from '../config/deviceMappingStorage';
@@ -14,6 +14,7 @@ import {
   filterEverythingPresenceDevices,
   isEverythingPresenceManufacturer,
 } from './everythingPresenceDevices';
+import { resolveEsphomeOwnership, safeEsphomeEntryIds, type EsphomeEntryLookup } from './esphomeOwnership';
 
 /**
  * Snake-case a display name the way ESPHome builds object ids:
@@ -101,12 +102,47 @@ export interface DiscoveryResult {
 }
 
 /**
+ * Thrown when Home Assistant's entity registry links no entities to a device.
+ * Such a device-registry entry is usually a stale or orphaned duplicate of a
+ * live device, so nothing (entities or ESPHome services) may be mapped to it.
+ */
+export class EntitylessDeviceError extends Error {
+  readonly code = 'DEVICE_HAS_NO_ENTITIES';
+
+  constructor(readonly deviceId: string) {
+    super(
+      'Home Assistant has no entities for this device. It is probably an old or duplicate device entry; ' +
+        'select the device entry that has entities, or remove the stale entry in Home Assistant.'
+    );
+    this.name = 'EntitylessDeviceError';
+  }
+}
+
+/**
+ * Thrown when a device-registry record carrying the Everything Presence manufacturer
+ * belongs to another integration (e.g. a network scanner), not ESPHome. It owns none of
+ * the sensor's entities or services, so nothing may be mapped to it.
+ */
+export class NonEsphomeDeviceError extends Error {
+  readonly code = 'DEVICE_NOT_ESPHOME';
+
+  constructor(readonly deviceId: string) {
+    super(
+      'This Home Assistant device entry does not belong to the ESPHome integration (for example a ' +
+        'network-scanner entry for the same sensor). Select the ESPHome device entry instead.'
+    );
+    this.name = 'NonEsphomeDeviceError';
+  }
+}
+
+/**
  * Service for discovering and matching entities for a device.
  */
 export class EntityDiscoveryService {
   constructor(
     private readonly readTransport: IHaReadTransport,
-    private readonly profileLoader: DeviceProfileLoader
+    private readonly profileLoader: DeviceProfileLoader,
+    private readonly esphomeEntries?: EsphomeEntryLookup
   ) {}
 
   /**
@@ -188,6 +224,20 @@ export class EntityDiscoveryService {
     const profile = this.profileLoader.getProfileById(profileId);
     if (!profile) {
       throw new Error(`Profile not found: ${profileId}`);
+    }
+
+    // A device-registry entry without any entities is a stale duplicate: refuse to map
+    // entities or services to it rather than resolving the live device's by name.
+    if ((await this.countRegistryEntitiesForDevice(deviceId)) === 0) {
+      logger.warn({ deviceId, profileId }, 'Refusing entity discovery for device with no entity-registry entries');
+      throw new EntitylessDeviceError(deviceId);
+    }
+
+    // Another integration's record for the same sensor (e.g. a network scanner) owns none of
+    // its entities or services; never map the ESPHome device's services to it.
+    if ((await this.esphomeOwnership(deviceId)) === false) {
+      logger.warn({ deviceId, profileId }, 'Refusing entity discovery for a device that is not an ESPHome record');
+      throw new NonEsphomeDeviceError(deviceId);
     }
 
     // Get all entities for this device
@@ -382,9 +432,53 @@ export class EntityDiscoveryService {
     return byDomain;
   }
 
+  /**
+   * Number of entity-registry entries linked to a device, or null when that cannot be
+   * determined: the read was not authoritative (template or transport fallback, error) or empty.
+   */
+  private async countRegistryEntitiesForDevice(deviceId: string): Promise<number | null> {
+    const { entries, complete } = await readEntityRegistryDetailed(this.readTransport);
+    if (!complete || entries.length === 0) {
+      if (!complete) {
+        logger.debug({ deviceId }, 'Entity registry read incomplete; not judging whether device has entities');
+      }
+      return null;
+    }
+    return entries.filter((entry) => entry.device_id === deviceId).length;
+  }
+
+  /**
+   * ESPHome ownership of a device: false only when the ESPHome config entries are known
+   * and the record belongs to none of them. Null when undeterminable. Never throws.
+   */
+  private async esphomeOwnership(deviceId: string): Promise<boolean | null> {
+    if (!this.esphomeEntries) return null;
+    try {
+      const [devices, entryIds] = await Promise.all([
+        this.readTransport.listDevices(),
+        safeEsphomeEntryIds(this.esphomeEntries),
+      ]);
+      const epDevices = filterEverythingPresenceDevices(devices);
+      return resolveEsphomeOwnership(epDevices, entryIds).get(deviceId) ?? null;
+    } catch (err) {
+      logger.warn({ err, deviceId }, 'Failed to determine ESPHome ownership of device');
+      return null;
+    }
+  }
+
+  /** The Everything Presence ESPHome record for a device id (ownership required when known). */
   private async getEverythingPresenceDevice(deviceId: string): Promise<DeviceRegistryEntry | null> {
-    const devices = await this.readTransport.listDevices();
-    return filterEverythingPresenceDevices(devices).find((device) => device.id === deviceId) ?? null;
+    const [devices, entryIds] = await Promise.all([
+      this.readTransport.listDevices(),
+      safeEsphomeEntryIds(this.esphomeEntries),
+    ]);
+    const epDevices = filterEverythingPresenceDevices(devices);
+    const device = epDevices.find((candidate) => candidate.id === deviceId) ?? null;
+    if (device && resolveEsphomeOwnership(epDevices, entryIds).get(deviceId) === false) {
+      logger.warn({ deviceId }, 'Device record does not belong to the ESPHome integration');
+      return null;
+    }
+    return device;
   }
 
   private getCandidateProfiles(profileId?: string): DeviceProfile[] {
@@ -1619,8 +1713,18 @@ export class EntityDiscoveryService {
       logger.warn({ err, deviceId }, 'getServicesForTarget failed (non-fatal)');
     }
 
-    // Method 2: If Method 1 failed and we have esphomeNodeName, construct expected name and verify it exists
-    if (esphomeNodeName) {
+    // Method 2: If Method 1 failed and we have esphomeNodeName, construct expected name and verify it exists.
+    // The name is built from the device-registry identifier, which a stale duplicate entry shares with the
+    // live device, so only accept it for a device that has entity-registry entries of its own.
+    // Another integration's record (e.g. a network scanner) is never given the ESPHome device's services.
+    const registryEntityCount = esphomeNodeName ? await this.countRegistryEntitiesForDevice(deviceId) : null;
+    const notEsphome = esphomeNodeName ? (await this.esphomeOwnership(deviceId)) === false : false;
+    if (esphomeNodeName && (registryEntityCount === 0 || notEsphome)) {
+      logger.warn(
+        { deviceId, esphomeNodeName, logLabel, notEsphome },
+        'Service discovery Method 2 skipped: device has no entity-registry entries or is not an ESPHome record'
+      );
+    } else if (esphomeNodeName) {
       try {
         const expectedService = `esphome.${esphomeNodeName}${suffix}`;
         logger.info(

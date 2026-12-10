@@ -62,6 +62,20 @@ export const zoneBackupStorage = {
     return incoming;
   },
 
+  /** Move every backup of one device id to another. Returns how many were moved. */
+  rekeyDevice: (oldDeviceId: string, newDeviceId: string): number => {
+    const backups = readBackups();
+    let moved = 0;
+    for (const backup of backups) {
+      if (backup.deviceId === oldDeviceId) {
+        backup.deviceId = newDeviceId;
+        moved += 1;
+      }
+    }
+    if (moved > 0) writeBackups(backups);
+    return moved;
+  },
+
   deleteBackup: (id: string): boolean => {
     const backups = readBackups();
     const next = backups.filter((entry) => entry.id !== id);

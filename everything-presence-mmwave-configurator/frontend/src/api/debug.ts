@@ -38,7 +38,53 @@ export interface DeviceMappingDiagnosis {
   missingRequiredKeys: string[];
   summary: Record<MappedEntityStatus, number>;
   entities: MappedEntityDiagnosis[];
+  /** The single device that owns this vanished device's entities, if any. */
+  suggestedDeviceId?: string;
+  /** Present when the mapped device record vanished or is not an ESPHome record. */
+  reassignment?: MappingReassignmentInfo;
+  /** Moved from a replaced device record with references cleared: run Re-sync Entities. */
+  needsResync?: boolean;
 }
+
+export interface MappingReassignmentInfo {
+  orphan: 'device_missing' | 'not_esphome';
+  candidateDeviceIds: string[];
+  eligibleDevices: Array<{ id: string; name: string; hasMapping: boolean }>;
+  suggestedDeviceId?: string;
+  nodeNameMatch?: boolean;
+  blockedReason?: string;
+  /** Destination of an unfinished move; only that destination is accepted. */
+  pendingReassignTo?: string;
+}
+
+export interface ReassignResult {
+  status: 'moved' | 'already_moved';
+  oldDeviceId: string;
+  newDeviceId: string;
+  /** Some references did not belong to the new device and were cleared: run Re-sync Entities. */
+  needsResync?: boolean;
+}
+
+/** Move a mapping left on a vanished device record (and its data) to the chosen device. */
+export const reassignDeviceMapping = async (deviceId: string, targetDeviceId: string): Promise<ReassignResult> => {
+  const res = await fetch(ingressAware(`api/debug/mappings/${encodeURIComponent(deviceId)}/reassign`), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ targetDeviceId }),
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    let message = `${res.status} ${res.statusText}: ${text}`;
+    try {
+      const body = JSON.parse(text) as { message?: unknown };
+      if (typeof body.message === 'string' && body.message) message = body.message;
+    } catch {
+      // keep the raw text
+    }
+    throw new Error(message);
+  }
+  return (await res.json()) as ReassignResult;
+};
 
 export interface MappingDiagnosticsResponse {
   diagnostics: {

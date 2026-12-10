@@ -11,6 +11,7 @@ import { createLiveWebSocketServer, LIVE_WS_PATH } from './routes/liveWs';
 import { createDeviceLogsWebSocketServer, DEVICE_LOGS_WS_PATH } from './routes/deviceLogsWs';
 import { attachWebSocketRoutes } from './routes/wsUpgrade';
 import { DeviceHostResolver } from './domain/deviceHostResolver';
+import { EsphomeConfigEntryLookup } from './domain/esphomeOwnership';
 import { EsphomeApiClient } from './esphome/apiClient';
 import { deviceApiStorage } from './config/deviceApiStorage';
 import { deviceMappingStorage } from './config/deviceMappingStorage';
@@ -85,12 +86,16 @@ const start = async () => {
       restAvailable,
     };
 
+    // Cached ESPHome config entry lookup, shared by discovery, reassignment and the host resolver.
+    const esphomeEntries = new EsphomeConfigEntryLookup({ baseUrl: config.ha.baseUrl, token: config.ha.token });
+
     // 4. Create Express app with dependencies
     const app = createServer(config, {
       readTransport,
       writeClient,
       profileLoader,
       transportStatus,
+      esphomeEntries,
     });
 
     // 5. Create HTTP server
@@ -101,6 +106,7 @@ const start = async () => {
       baseUrl: config.ha.baseUrl,
       token: config.ha.token,
       listDevices: () => readTransport.listDevices(),
+      esphomeEntries,
     });
     attachWebSocketRoutes(httpServer, {
       [LIVE_WS_PATH]: createLiveWebSocketServer(readTransport, profileLoader),

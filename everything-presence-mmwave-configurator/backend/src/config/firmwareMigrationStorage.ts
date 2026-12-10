@@ -107,6 +107,21 @@ export const firmwareMigrationStorage = {
     return next;
   },
 
+  /**
+   * Move a device's migration state to another id. Never overwrites state the target
+   * already has. Returns true when something moved.
+   */
+  rekeyDevice: (oldDeviceId: string, newDeviceId: string): boolean => {
+    const file = readFile();
+    const state = file.byDeviceId[oldDeviceId];
+    if (!state || file.byDeviceId[newDeviceId]) return false;
+    file.byDeviceId[newDeviceId] = { ...state, deviceId: newDeviceId };
+    delete file.byDeviceId[oldDeviceId];
+    if (file.activeDeviceId === oldDeviceId) file.activeDeviceId = newDeviceId;
+    writeFile(file);
+    return true;
+  },
+
   clear: (deviceId: string): void => {
     const file = readFile();
     delete file.byDeviceId[deviceId];

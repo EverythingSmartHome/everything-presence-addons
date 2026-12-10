@@ -3,16 +3,19 @@ import { deviceMappingStorage, DeviceMapping, parseFirmwareVersion } from '../co
 import { deviceEntityService } from '../domain/deviceEntityService';
 import { migrationService } from '../domain/migrationService';
 import { logger } from '../logger';
-import type { IHaReadTransport, DeviceRegistryEntry } from '../ha/readTransport';
+import { readEntityRegistryDetailed, type IHaReadTransport, type DeviceRegistryEntry } from '../ha/readTransport';
 import type { EntityRegistryEntry } from '../ha/types';
 import { normalizeMappingKeys } from '../domain/mappingUtils';
 import type { DeviceProfileLoader } from '../domain/deviceProfiles';
 import { synchronizeZoneEntityNames } from '../domain/zoneEntityNaming';
+import { resolveEsphomeOwnership, safeEsphomeEntryIds, type EsphomeEntryLookup } from '../domain/esphomeOwnership';
+import { filterEverythingPresenceDevices } from '../domain/everythingPresenceDevices';
 import type { ZoneRenameWarning } from '../domain/zoneEntityNaming';
 
 export interface DeviceMappingsRouterDependencies {
   readTransport?: IHaReadTransport;
   profileLoader?: DeviceProfileLoader;
+  esphomeEntries?: EsphomeEntryLookup;
 }
 
 /**
@@ -214,8 +217,33 @@ export const createDeviceMappingsRouter = (deps?: DeviceMappingsRouterDependenci
           logger.debug({ err, deviceId }, 'getServicesForTarget failed in PUT handler');
         }
 
-        // Method 2: Construct from esphomeNodeName
+        // Method 2: Construct from esphomeNodeName. A stale duplicate device-registry entry shares
+        // the node name with the live device, so skip it for a device with no registry entities.
+        let deviceHasNoEntities = false;
         if ((!(buildFlagsService && updateManifestService)) && esphomeNodeName) {
+          // Only an authoritative registry read can show the device has no entities.
+          const registry = await readEntityRegistryDetailed(readTransport);
+          deviceHasNoEntities =
+            registry.complete &&
+            registry.entries.length > 0 &&
+            !registry.entries.some((entry) => entry.device_id === deviceId);
+          if (!deviceHasNoEntities && deps?.esphomeEntries) {
+            // Another integration's record (e.g. a network scanner) never gets the ESPHome services.
+            const [devices, entryIds] = await Promise.all([
+              readTransport.listDevices().catch(() => []),
+              safeEsphomeEntryIds(deps.esphomeEntries),
+            ]);
+            const epDevices = filterEverythingPresenceDevices(devices);
+            deviceHasNoEntities = resolveEsphomeOwnership(epDevices, entryIds).get(deviceId) === false;
+          }
+          if (deviceHasNoEntities) {
+            logger.warn(
+              { deviceId, esphomeNodeName },
+              'Skipping service discovery by node name: device has no entity-registry entries or is not an ESPHome record'
+            );
+          }
+        }
+        if ((!(buildFlagsService && updateManifestService)) && esphomeNodeName && !deviceHasNoEntities) {
           try {
             const expectedBuildFlags = `esphome.${esphomeNodeName}_get_build_flags`;
             const expectedUpdateManifest = `esphome.${esphomeNodeName}_set_update_manifest`;
