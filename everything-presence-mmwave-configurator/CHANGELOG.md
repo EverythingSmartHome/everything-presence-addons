@@ -1,3 +1,9 @@
+## 2.2.7
+* Discovery maps one zone's off-delay entity to every zone by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/446
+* Renamed entities not matched on Lites with new-format ESPHome unique IDs by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/448
+* Fix EPL ceiling mode and add entry slices by @despian in https://github.com/EverythingSmartHome/everything-presence-addons/pull/419
+* Zone Configurator 2.2.5: duplicate devices, missing backups, failed firmware check and re-sync by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/451
+
 ## 2.2.6
 * Investigate Zone Configurator failure to persist manual mappings after EPL entity renaming by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/420
 * Investigate heatmap not showing in EP Configurator with EPL (#422) by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/424
