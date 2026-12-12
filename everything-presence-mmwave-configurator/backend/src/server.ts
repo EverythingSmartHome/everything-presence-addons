@@ -21,6 +21,8 @@ import { createZoneBackupsRouter } from './routes/zoneBackups';
 import { createDeviceApiConnectionRouter } from './routes/deviceApiConnection';
 import { deviceApiStorage } from './config/deviceApiStorage';
 import type { IHaReadTransport } from './ha/readTransport';
+import { HA_PROBE_TIMEOUT_MS, ReadTransportHealthChecker } from './ha/transportHealth';
+import { testRestConnection } from './ha/transportFactory';
 import type { IHaWriteClient } from './ha/writeClient';
 import type { DeviceProfileLoader } from './domain/deviceProfiles';
 import { deviceEntityService } from './domain/deviceEntityService';
@@ -154,7 +156,26 @@ export const createServer = (config: AppConfig, deps?: ServerDependencies): expr
     }));
   }
 
-  app.use('/api/health', (_req, res) => {
+  // The Supervisor watchdog (config.yaml) polls this; a 503 makes it restart the add-on.
+  // Unhealthy only when HA answers over REST but the WebSocket has been down for too long;
+  // during an HA outage the transport reconnects by itself and must not be restarted.
+  const healthChecker = new ReadTransportHealthChecker(deps?.readTransport, () =>
+    testRestConnection({ baseUrl: config.ha.baseUrl, token: config.ha.token, mode: config.ha.mode }, HA_PROBE_TIMEOUT_MS)
+  );
+  app.use('/api/health', async (_req, res) => {
+    const health = await healthChecker.check();
+    if (!health.healthy) {
+      logger.warn(
+        { disconnectedForMs: health.disconnectedForMs },
+        'Health check: Home Assistant is reachable but the WebSocket has been disconnected too long; reporting unhealthy'
+      );
+      res.status(503).json({
+        status: 'unhealthy',
+        reason: 'Home Assistant WebSocket disconnected',
+        disconnectedForMs: health.disconnectedForMs,
+      });
+      return;
+    }
     res.json({ status: 'ok' });
   });
 

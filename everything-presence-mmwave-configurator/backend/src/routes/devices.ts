@@ -22,7 +22,11 @@ export interface DevicesRouterDependencies {
   esphomeEntries?: EsphomeEntryLookup;
   /** Re-attaches mappings left on vanished device records before devices are listed. */
   reassignment?: Pick<DeviceReassignmentService, 'reconcileThrottled'>;
+  /** How long GET / waits for the reassignment check before listing devices anyway. */
+  reconcileWaitMs?: number;
 }
+
+const DEFAULT_RECONCILE_WAIT_MS = 3000;
 
 export const createDevicesRouter = (deps: DevicesRouterDependencies): Router => {
   const router = Router();
@@ -116,7 +120,25 @@ export const createDevicesRouter = (deps: DevicesRouterDependencies): Router => 
 
   router.get('/', async (_req, res) => {
     // Throttled and never throws; moves data only on complete registry evidence.
-    await deps.reassignment?.reconcileThrottled();
+    // Bounded, so a slow or stuck check (e.g. Home Assistant unreachable) cannot hold the
+    // device list; the check keeps running in the background.
+    if (deps.reassignment) {
+      const waitMs = deps.reconcileWaitMs ?? DEFAULT_RECONCILE_WAIT_MS;
+      let timer: NodeJS.Timeout | undefined;
+      const finished = await Promise.race([
+        deps.reassignment.reconcileThrottled().then(
+          () => true,
+          () => true
+        ),
+        new Promise<false>((resolve) => {
+          timer = setTimeout(() => resolve(false), waitMs);
+        }),
+      ]);
+      clearTimeout(timer);
+      if (!finished) {
+        logger.warn({ waitMs }, 'Device reassignment check still running; listing devices without waiting');
+      }
+    }
     const devices = await discovery.discover();
     res.json({ devices });
   });

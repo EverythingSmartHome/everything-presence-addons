@@ -113,9 +113,10 @@ export async function createReadTransport(
 }
 
 /**
- * Test if REST API is reachable
+ * Test if the REST API is reachable (GET <base>/api/ with the token). Never throws.
+ * With timeoutMs, the request is aborted and reported unreachable after that long.
  */
-async function testRestConnection(config: ReadTransportConfig): Promise<boolean> {
+export async function testRestConnection(config: ReadTransportConfig, timeoutMs?: number): Promise<boolean> {
   try {
     let baseUrl = config.baseUrl.replace(/\/+$/, '');
     if (!baseUrl.endsWith('/api')) {
@@ -126,6 +127,7 @@ async function testRestConnection(config: ReadTransportConfig): Promise<boolean>
       headers: {
         Authorization: `Bearer ${config.token}`,
       },
+      ...(timeoutMs !== undefined ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
     });
 
     return res.ok;

@@ -21,6 +21,23 @@ interface PendingRequest {
   reject: (reason?: unknown) => void;
 }
 
+/** Timing knobs; production uses the defaults, tests shorten them. */
+export interface WsReadTransportOptions {
+  /** How long call() waits for an authenticated connection before failing (REST fallbacks then apply). */
+  readyTimeoutMs?: number;
+  /** How long a sent request waits for its response. */
+  requestTimeoutMs?: number;
+  /** Delay before reconnecting after the socket closes. */
+  reconnectDelayMs?: number;
+  /** Time limit for the WebSocket handshake plus authentication. */
+  connectionTimeoutMs?: number;
+}
+
+const DEFAULT_READY_TIMEOUT_MS = 10_000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
+const DEFAULT_RECONNECT_DELAY_MS = 5_000;
+const DEFAULT_CONNECTION_TIMEOUT_MS = 10_000;
+
 interface Subscription {
   id: string;
   entityIds: Set<string>; // Empty = all entities
@@ -46,17 +63,37 @@ export class WsReadTransport implements IHaReadTransport {
   private readyPromise: Promise<void>;
   private setReady!: () => void;
   private rejectReady!: (reason?: unknown) => void;
+  /**
+   * Whether readyPromise has settled. On close a new promise replaces it only once it has
+   * settled, so callers waiting during one outage (which may see several failed reconnects,
+   * each closing a socket) are all released by the next auth_ok.
+   */
+  private readySettled = false;
   private _isConnected = false;
+  /** When the connection was lost (construction time before the first auth_ok); null while connected. */
+  private _disconnectedSince: number | null = Date.now();
   private reconnectTimeout?: NodeJS.Timeout;
   private restFallback?: RestReadTransport;
+  private readonly readyTimeoutMs: number;
+  private readonly requestTimeoutMs: number;
+  private readonly reconnectDelayMs: number;
+  private readonly connectionTimeoutMs: number;
 
-  constructor(config: ReadTransportConfig) {
+  constructor(config: ReadTransportConfig, options: WsReadTransportOptions = {}) {
     this.config = config;
+    this.readyTimeoutMs = options.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
+    this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    this.reconnectDelayMs = options.reconnectDelayMs ?? DEFAULT_RECONNECT_DELAY_MS;
+    this.connectionTimeoutMs = options.connectionTimeoutMs ?? DEFAULT_CONNECTION_TIMEOUT_MS;
     this.readyPromise = this.createReadyPromise();
   }
 
   get isConnected(): boolean {
     return this._isConnected;
+  }
+
+  get disconnectedSince(): number | null {
+    return this._disconnectedSince;
   }
 
   private getRestFallback(): RestReadTransport {
@@ -67,10 +104,30 @@ export class WsReadTransport implements IHaReadTransport {
   }
 
   private createReadyPromise(): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
+    this.readySettled = false;
+    const promise = new Promise<void>((resolve, reject) => {
       this.setReady = resolve;
       this.rejectReady = reject;
     });
+    // A rejection (auth_invalid) with nobody waiting must not become an unhandled rejection.
+    promise.catch(() => undefined);
+    return promise;
+  }
+
+  private markReady(): void {
+    if (this.readySettled) {
+      // Settled earlier (rejected by auth_invalid with no close since): start over resolved.
+      this.readyPromise = Promise.resolve();
+    } else {
+      this.setReady();
+    }
+    this.readySettled = true;
+  }
+
+  private markReadyFailed(err: Error): void {
+    if (this.readySettled) return;
+    this.rejectReady(err);
+    this.readySettled = true;
   }
 
   // ─────────────────────────────────────────────────────────────────
@@ -87,25 +144,31 @@ export class WsReadTransport implements IHaReadTransport {
 
       logger.info({ url }, 'WsReadTransport: Connecting to HA WebSocket');
 
-      this.socket = new WebSocket(url, ...(
+      const socket = new WebSocket(url, ...(
         isSslVerificationDisabled()
           ? [{ rejectUnauthorized: false }]
           : []
       ));
+      this.socket = socket;
+      // Events from a socket that is no longer this.socket (replaced, or dropped by disconnect())
+      // must not change the state of the current connection.
+      const isCurrent = () => this.socket === socket;
+      let authenticated = false;
 
       const connectionTimeout = setTimeout(() => {
-        if (!this._isConnected) {
+        if (!authenticated) {
           logger.error('WsReadTransport: Connection timeout');
-          this.socket?.close();
+          socket.close();
           reject(new Error('WebSocket connection timeout'));
         }
-      }, 10000);
+      }, this.connectionTimeoutMs);
 
-      this.socket.on('open', () => {
+      socket.on('open', () => {
         logger.info('WsReadTransport: WebSocket opened, awaiting auth_required');
       });
 
-      this.socket.on('message', (raw: WebSocket.Data) => {
+      socket.on('message', (raw: WebSocket.Data) => {
+        if (!isCurrent()) return;
         let parsed: HaWsMessage;
         try {
           parsed = JSON.parse(raw.toString());
@@ -124,8 +187,10 @@ export class WsReadTransport implements IHaReadTransport {
           const msg = (parsed as any).message || 'Unknown auth error';
           logger.error({ reason: msg }, 'WsReadTransport: Auth invalid');
           clearTimeout(connectionTimeout);
-          this.socket?.close();
-          this.rejectReady(new Error(`Auth invalid: ${msg}`));
+          // Release waiting callers now (they fall back to REST); the close that follows
+          // starts a fresh pending ready promise for the next attempt.
+          this.markReadyFailed(new Error(`Auth invalid: ${msg}`));
+          socket.close();
           reject(new Error(`Auth invalid: ${msg}`));
           return;
         }
@@ -133,8 +198,10 @@ export class WsReadTransport implements IHaReadTransport {
         if (parsed.type === 'auth_ok') {
           logger.info('WsReadTransport: Authenticated successfully');
           clearTimeout(connectionTimeout);
+          authenticated = true;
           this._isConnected = true;
-          this.setReady();
+          this._disconnectedSince = null;
+          this.markReady();
           resolve();
           this.reactivateSubscriptions();
           return;
@@ -144,8 +211,8 @@ export class WsReadTransport implements IHaReadTransport {
         if ('id' in parsed && this.pending.has(parsed.id)) {
           const pending = this.pending.get(parsed.id);
           if (pending) {
-            pending.resolve(parsed);
             this.pending.delete(parsed.id);
+            pending.resolve(parsed);
           }
           return;
         }
@@ -156,34 +223,56 @@ export class WsReadTransport implements IHaReadTransport {
         }
       });
 
-      this.socket.on('error', (err) => {
+      socket.on('error', (err) => {
         logger.error({ err }, 'WsReadTransport: WebSocket error');
-        if (!this._isConnected) {
+        if (!authenticated) {
           clearTimeout(connectionTimeout);
           reject(err);
         }
       });
 
-      this.socket.on('close', (code, reason) => {
+      socket.on('close', (code, reason) => {
+        clearTimeout(connectionTimeout);
+        if (!authenticated) {
+          // No-op when 'error' already rejected this attempt.
+          reject(new Error('WebSocket closed before authentication'));
+        }
+        if (!isCurrent()) {
+          logger.debug({ code }, 'WsReadTransport: Ignoring close of a replaced socket');
+          return;
+        }
         logger.warn({ code, reason: reason.toString() }, 'WsReadTransport: WebSocket closed');
         this._isConnected = false;
+        if (this._disconnectedSince === null) {
+          this._disconnectedSince = Date.now();
+        }
+        // In-flight activations fail with the pending requests below and clear their own
+        // activationPromise; reactivateSubscriptions() resubscribes after the next auth_ok.
         this.subscriptions.forEach((subscription) => {
           subscription.haSubscriptionId = undefined;
-          subscription.activationPromise = null;
         });
-        this.pending.forEach((p) => p.reject(new Error('WebSocket connection closed')));
+        const pending = Array.from(this.pending.values());
         this.pending.clear();
+        pending.forEach((p) => p.reject(new Error('WebSocket connection closed')));
 
-        // Reset ready promise for reconnect
-        this.readyPromise = this.createReadyPromise();
+        // Keep one pending ready promise across the repeated closes of an outage (a failed
+        // handshake emits 'error' then 'close'), so callers that started waiting earlier are
+        // released by the next auth_ok. Replace it only once it has settled.
+        if (this.readySettled) {
+          this.readyPromise = this.createReadyPromise();
+        }
 
-        // Auto-reconnect after 5 seconds
+        if (this.reconnectTimeout) {
+          clearTimeout(this.reconnectTimeout);
+        }
         this.reconnectTimeout = setTimeout(() => {
+          this.reconnectTimeout = undefined;
+          if (!isCurrent()) return;
           logger.info('WsReadTransport: Attempting reconnect');
           this.connect().catch((err) => {
             logger.error({ err }, 'WsReadTransport: Reconnect failed');
           });
-        }, 5000);
+        }, this.reconnectDelayMs);
       });
     });
   }
@@ -193,11 +282,17 @@ export class WsReadTransport implements IHaReadTransport {
       clearTimeout(this.reconnectTimeout);
       this.reconnectTimeout = undefined;
     }
-    if (this.socket) {
-      this.socket.close();
-      this.socket = undefined;
+    const socket = this.socket;
+    // Cleared first, so this socket's close event is treated as stale (no reconnect).
+    this.socket = undefined;
+    socket?.close();
+    if (this._isConnected) {
+      this._disconnectedSince = Date.now();
     }
     this._isConnected = false;
+    const pending = Array.from(this.pending.values());
+    this.pending.clear();
+    pending.forEach((p) => p.reject(new Error('WebSocket transport disconnected')));
     this.subscriptions.forEach((subscription) => {
       subscription.haSubscriptionId = undefined;
       subscription.activationPromise = null;
@@ -498,7 +593,7 @@ export class WsReadTransport implements IHaReadTransport {
     if (subscription.activationPromise) return subscription.activationPromise;
 
     subscription.activationPromise = (async () => {
-      await this.waitUntilReady();
+      // call() waits (bounded) for readiness; if that times out, reactivateSubscriptions() retries on auth_ok.
       const response = subscription.entityIds.size === 0
         ? (await this.call({
           type: 'subscribe_events',
@@ -545,7 +640,6 @@ export class WsReadTransport implements IHaReadTransport {
     }
 
     try {
-      await this.waitUntilReady();
       await this.call({
         type: 'unsubscribe_events',
         subscription: subscription.haSubscriptionId,
@@ -622,20 +716,51 @@ export class WsReadTransport implements IHaReadTransport {
     this.socket.send(JSON.stringify(payload));
   }
 
+  /** Wait for an authenticated connection, failing after timeoutMs instead of waiting forever. */
+  private waitForReady(timeoutMs: number): Promise<void> {
+    const ready = this.readyPromise;
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error(`WebSocket not ready after ${timeoutMs} ms`));
+      }, timeoutMs);
+      ready.then(
+        () => {
+          clearTimeout(timer);
+          resolve();
+        },
+        (err) => {
+          clearTimeout(timer);
+          reject(err);
+        }
+      );
+    });
+  }
+
   private async call(command: Record<string, unknown>): Promise<unknown> {
-    await this.waitUntilReady();
+    await this.waitForReady(this.readyTimeoutMs);
+    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
+      throw new Error('WebSocket not open');
+    }
     const id = this.nextId++;
 
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.sendRaw({ id, ...command });
-
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         if (this.pending.has(id)) {
           this.pending.delete(id);
           reject(new Error('WS request timed out'));
         }
-      }, 10000);
+      }, this.requestTimeoutMs);
+      this.pending.set(id, {
+        resolve: (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        reject: (reason) => {
+          clearTimeout(timer);
+          reject(reason);
+        },
+      });
+      this.sendRaw({ id, ...command });
     });
   }
 }
