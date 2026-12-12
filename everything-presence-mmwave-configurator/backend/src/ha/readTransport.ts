@@ -94,6 +94,12 @@ export interface IHaReadTransport {
    */
   readonly isConnected: boolean;
 
+  /**
+   * When the connection was lost (ms since epoch), or null while connected.
+   * Only transports that hold a connection (WebSocket) report it.
+   */
+  readonly disconnectedSince?: number | null;
+
   // ─────────────────────────────────────────────────────────────────
   // Discovery
   // ─────────────────────────────────────────────────────────────────
