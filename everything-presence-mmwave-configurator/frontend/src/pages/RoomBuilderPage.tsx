@@ -1,3 +1,4 @@
+import { DeviceHeightInput } from '../components/DeviceHeightInput';
 import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react';
 import { fetchDevices, fetchProfiles, ingressAware } from '../api/client';
 import { fetchRooms, updateRoom } from '../api/rooms';
@@ -498,10 +499,6 @@ export const RoomBuilderPage: React.FC<RoomBuilderPageProps> = ({
       }
       return 'default';
   }, [coveragePresets, selectedRoom?.devicePlacement]);
-
-  const displayHeightMeters = Number.isFinite(selectedRoom?.devicePlacement?.heightMm)
-    ? Number(((selectedRoom?.devicePlacement?.heightMm ?? 0) / 1000).toFixed(1))
-    : '';
 
   const selectedFurniture = useMemo(
     () => (selectedFurnitureId ? selectedRoom?.furniture?.find((f) => f.id === selectedFurnitureId) ?? null : null),
@@ -3311,27 +3308,12 @@ export const RoomBuilderPage: React.FC<RoomBuilderPageProps> = ({
                               <option value="ceiling">Ceiling</option>
                             </select>
                           </label>
-                          <label className="flex items-center gap-2">
-                            <span className="inline-flex w-14 items-center gap-1">Height<HelpTooltip id="room-device-height-help">Sets the sensor height above the floor in metres for coverage projection.</HelpTooltip></span>
-                            <input
-                              aria-describedby="room-device-height-help"
-                              type="number"
-                              min={0}
-                              step={0.1}
-                              className="w-full rounded-md border border-slate-700 bg-slate-800/70 px-2 py-1 text-slate-100 focus:border-aqua-500 focus:ring-1 focus:ring-aqua-500/50 focus:outline-none"
-                              value={displayHeightMeters}
-                              onChange={(e) => {
-                                const raw = e.target.value;
-                                if (raw === '') {
-                                  updateDevicePlacement({ heightMm: undefined });
-                                } else {
-                                  updateDevicePlacement({ heightMm: Math.round((Number(raw) || 0) * 1000) });
-                                }
-                              }}
-                              placeholder="m"
-                            />
-                            <span className="text-xs text-slate-400">m</span>
-                          </label>
+                          <DeviceHeightInput
+                            roomId={selectedRoom.id}
+                            heightMm={selectedRoom.devicePlacement?.heightMm}
+                            units={displayUnits}
+                            onCommit={(heightMm) => updateDevicePlacement({ heightMm })}
+                          />
                         </div>
                         <label className="flex items-center gap-2">
                           <span className="inline-flex w-14 items-center gap-1">Pitch<HelpTooltip id="room-device-pitch-help">Sets the sensor tilt from horizontal toward the floor. Ceiling mounts use 90 degrees.</HelpTooltip></span>
