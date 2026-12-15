@@ -1,4 +1,13 @@
 import { zoneHandleUnit } from '../utils/zoneHandleSettings';
+import {
+  CANVAS_LABEL_FONT_PX,
+  HOVER_LABEL_HEIGHT_PX,
+  PLANNED_LABEL_FONT_PX,
+  WALL_LABEL_HEIGHT_PX,
+  deviceMarkerPx,
+  labelBoxPx,
+  svgPointToElementPx,
+} from '../utils/canvasLabelSizing';
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { FurnitureInstance, Door } from '../api/types';
 import { getFurnitureIcon } from '../furniture/icons';
@@ -9,7 +18,6 @@ import { useCustomAssets } from '../hooks/useCustomAssets';
 import { formatLengthLabel } from '../utils/lengthLabels';
 import { getDoorGeometry } from '../utils/doorGeometry';
 import { canvasLayerProps } from '../utils/canvasLayers';
-import { MARKER_SCALE_MAX, MARKER_SCALE_MIN } from '../utils/deviceMarkerSettings';
 import { canPlaceDoorOnSegment } from '../utils/lockState';
 
 export interface Point {
@@ -548,8 +556,10 @@ const LockBadge: React.FC<{
   x: number;
   y: number;
   label: string;
-}> = ({ x, y, label }) => (
-  <g transform={`translate(${x}, ${y})`} style={{ pointerEvents: 'none' }}>
+  /** SVG units per screen pixel, so the badge keeps a constant on-screen size. */
+  unit?: number;
+}> = ({ x, y, label, unit = 1 }) => (
+  <g transform={`translate(${x}, ${y}) scale(${unit})`} style={{ pointerEvents: 'none' }}>
     <title>{label}</title>
     <circle r={9} fill="#0f172acc" stroke="#fbbf24" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
     <path
@@ -630,16 +640,19 @@ export const RoomCanvas: React.FC<RoomCanvasProps> = ({
   deviceInteractive = true,
   devicePlanned = false,
 }) => {
-  const markerSize = 36 * Math.min(MARKER_SCALE_MAX, Math.max(MARKER_SCALE_MIN, Number.isFinite(deviceMarkerScale) ? deviceMarkerScale : 0.5));
+  // Device marker size in screen pixels; multiplied by screenPx where drawn.
+  const markerPx = deviceMarkerPx(deviceMarkerScale);
   const baseMarkerOpacity = Math.min(1, Math.max(0.1, Number.isFinite(deviceMarkerOpacity) ? deviceMarkerOpacity : 1));
   // A planned device is a ghost: faded, with a dashed ring and a "Planned" tag.
   const markerOpacity = devicePlanned ? Math.max(0.1, baseMarkerOpacity * 0.55) : baseMarkerOpacity;
+  // `size` is the screen-sized icon in SVG units; the ring and tag offsets are
+  // screen pixels times screenPx, so the whole marker keeps its on-screen size.
   const renderPlannedMarker = (px: number, py: number, size: number) => (devicePlanned ? (
     <g style={{ pointerEvents: 'none' }} data-testid="planned-device-marker">
       <circle
         cx={px}
         cy={py}
-        r={Math.max(10, size / 2 + 4)}
+        r={Math.max(10 * screenPx, size / 2 + 4 * screenPx)}
         fill="none"
         stroke="#7dd3fc"
         strokeWidth={1.5}
@@ -648,13 +661,13 @@ export const RoomCanvas: React.FC<RoomCanvasProps> = ({
       />
       <text
         x={px}
-        y={py + Math.max(10, size / 2 + 4) + 12}
+        y={py + Math.max(10 * screenPx, size / 2 + 4 * screenPx) + 13 * screenPx}
         textAnchor="middle"
-        fontSize={11}
+        fontSize={PLANNED_LABEL_FONT_PX * screenPx}
         fontWeight={600}
         fill="#bae6fd"
         stroke="#0f172a"
-        strokeWidth={3}
+        strokeWidth={3 * screenPx}
         paintOrder="stroke"
       >
         Planned
@@ -749,12 +762,21 @@ export const RoomCanvas: React.FC<RoomCanvasProps> = ({
   const effectiveMaxRange = Number.isFinite(maxRangeMeters) ? maxRangeMeters : 6;
   const effectiveSnap = Number.isFinite(snapGridMm) && snapGridMm > 0 ? snapGridMm : 0;
   const effectiveZoom = Math.min(5, Math.max(0.1, Number.isFinite(zoom) ? zoom : 1));
-  const clampHandleSize = (baseSize: number, minSize: number, maxSize: number) =>
-    Math.max(minSize, Math.min(maxSize, baseSize / effectiveZoom));
-  const vertexHandleRadius = clampHandleSize(11, 4.5, 11);
-  const endpointHandleSize = clampHandleSize(18, 8, 18);
-  const endpointHandleRadius = clampHandleSize(2, 1, 2);
-  const handleStrokeWidth = clampHandleSize(2, 1, 2);
+  // SVG units per screen pixel. Labels, badges and wall handles are sized in
+  // screen pixels times this, so they look the same at every zoom level and
+  // viewport size instead of growing with the zoomed-in viewBox.
+  const screenPx = zoneHandleUnit(effectiveZoom, viewport.width, viewport.height);
+  const coarsePointer =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(pointer: coarse)').matches;
+  const vertexHandleRadius = 6 * screenPx;
+  const endpointHandleSize = 12 * screenPx;
+  const endpointHandleRadius = 2 * screenPx;
+  // Transparent grab area around each wall handle, larger for touch.
+  const handleHitRadius = (coarsePointer ? 20 : 12) * screenPx;
+  // Non-scaling stroke, so this is already in screen pixels.
+  const handleStrokeWidth = 1.5;
   const viewSize = CANVAS_SIZE / effectiveZoom;
   const viewMin = (CANVAS_SIZE - viewSize) / 2;
   const roomSignedArea = getSignedPolygonArea(safePoints);
@@ -1278,8 +1300,53 @@ export const RoomCanvas: React.FC<RoomCanvasProps> = ({
     };
   });
 
+  // The wall-length editor is plain HTML over the SVG, in screen pixels:
+  // inside a foreignObject its CSS sizes would be scaled by the viewBox.
+  const wallLengthEditor = (() => {
+    if (!showAllWallLengthLabels || editingWallLength === null) return null;
+    const index = editingWallLength;
+    const point = safePoints[index];
+    const next = safePoints[(index + 1) % safePoints.length];
+    if (!point || !next) return null;
+    const start = toCanvasCoord(point);
+    const end = toCanvasCoord(next);
+    const { left, top } = svgPointToElementPx(
+      { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 },
+      viewMin,
+      viewSize,
+      viewport.width,
+      viewport.height,
+    );
+    const commit = () => {
+      const scale = displayUnits === 'imperial' ? 304.8 : 1000;
+      const nextLength = Number(wallLengthDraft) * scale;
+      if (Number.isFinite(nextLength) && nextLength > 0) onWallLengthChange?.(index, nextLength);
+      setEditingWallLength(null);
+    };
+    return (
+      <input
+        autoFocus
+        aria-label={`Wall ${index + 1} length in ${displayUnits === 'imperial' ? 'feet' : 'meters'}`}
+        type="number"
+        min="0"
+        step={displayUnits === 'imperial' ? 0.25 : 0.1}
+        value={wallLengthDraft}
+        onChange={(event) => setWallLengthDraft(event.target.value)}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          event.stopPropagation();
+          if (event.key === 'Enter') event.currentTarget.blur();
+          if (event.key === 'Escape') setEditingWallLength(null);
+        }}
+        onPointerDown={(event) => event.stopPropagation()}
+        style={{ left, top }}
+        className="absolute z-10 h-8 w-[76px] -translate-x-1/2 -translate-y-1/2 rounded-md border border-aqua-400 bg-slate-950 px-1 text-center text-sm font-semibold text-white outline-none"
+      />
+    );
+  })();
+
   return (
-    <div className="w-full h-full">
+    <div className="relative w-full h-full">
       <svg
         ref={svgRef}
         width="100%"
@@ -1410,6 +1477,7 @@ export const RoomCanvas: React.FC<RoomCanvasProps> = ({
                       x={(x1 + x2) / 2}
                       y={(y1 + y2) / 2}
                       label={`Wall ${idx + 1} is locked - select it to unlock`}
+                      unit={screenPx}
                     />
                   </g>
                 );
@@ -1423,36 +1491,9 @@ export const RoomCanvas: React.FC<RoomCanvasProps> = ({
                 const midY = (start.y + end.y) / 2;
                 const lengthMm = Math.hypot(next.x - point.x, next.y - point.y);
                 const label = formatLength(lengthMm);
-                const isEditing = editingWallLength === index;
-                const commit = () => {
-                  const scale = displayUnits === 'imperial' ? 304.8 : 1000;
-                  const nextLength = Number(wallLengthDraft) * scale;
-                  if (Number.isFinite(nextLength) && nextLength > 0) onWallLengthChange?.(index, nextLength);
-                  setEditingWallLength(null);
-                };
-                if (isEditing) {
-                  return (
-                    <foreignObject key={`locked-length-${index}`} x={midX - 38} y={midY - 16} width={76} height={32}>
-                      <input
-                        autoFocus
-                        aria-label={`Wall ${index + 1} length in ${displayUnits === 'imperial' ? 'feet' : 'meters'}`}
-                        type="number"
-                        min="0"
-                        step={displayUnits === 'imperial' ? 0.25 : 0.1}
-                        value={wallLengthDraft}
-                        onChange={(event) => setWallLengthDraft(event.target.value)}
-                        onBlur={commit}
-                        onKeyDown={(event) => {
-                          event.stopPropagation();
-                          if (event.key === 'Enter') event.currentTarget.blur();
-                          if (event.key === 'Escape') setEditingWallLength(null);
-                        }}
-                        onPointerDown={(event) => event.stopPropagation()}
-                        className="h-8 w-full rounded-md border border-aqua-400 bg-slate-950 px-1 text-center text-xs font-semibold text-white outline-none"
-                      />
-                    </foreignObject>
-                  );
-                }
+                // While editing, the HTML input drawn over the SVG (after
+                // </svg>) takes the label's place.
+                if (editingWallLength === index) return null;
                 return (
                   <g
                     key={`locked-length-${index}`}
@@ -1467,8 +1508,33 @@ export const RoomCanvas: React.FC<RoomCanvasProps> = ({
                       setEditingWallLength(index);
                     }}
                   >
-                    <rect x={midX - 27} y={midY - 10} width={54} height={20} rx={5} fill={canvasColors.outsideRoom} stroke="#22d3ee99" />
-                    <text x={midX} y={midY + 4} fill={isDark ? '#e2e8f0' : '#1e293b'} fontSize="11" fontWeight="600" textAnchor="middle">{label}</text>
+                    {(() => {
+                      const box = labelBoxPx(label, WALL_LABEL_HEIGHT_PX);
+                      return (
+                        <>
+                          <rect
+                            x={midX - (box.width / 2) * screenPx}
+                            y={midY - (box.height / 2) * screenPx}
+                            width={box.width * screenPx}
+                            height={box.height * screenPx}
+                            rx={6 * screenPx}
+                            fill={canvasColors.outsideRoom}
+                            stroke="#22d3ee99"
+                            vectorEffect="non-scaling-stroke"
+                          />
+                          <text
+                            x={midX}
+                            y={midY + 4.5 * screenPx}
+                            fill={isDark ? '#e2e8f0' : '#1e293b'}
+                            fontSize={CANVAS_LABEL_FONT_PX * screenPx}
+                            fontWeight="600"
+                            textAnchor="middle"
+                          >
+                            {label}
+                          </text>
+                        </>
+                      );
+                    })()}
                   </g>
                 );
               })}
@@ -1485,6 +1551,7 @@ export const RoomCanvas: React.FC<RoomCanvasProps> = ({
                 const midX = (x1 + x2) / 2;
                 const midY = (y1 + y2) / 2;
                 const lenLabel = formatLength(Math.hypot(next.x - p.x, next.y - p.y));
+                const lenBox = labelBoxPx(lenLabel, HOVER_LABEL_HEIGHT_PX);
                 return (
                   <g key={`seg-${idx}`}>
                     <line
@@ -1498,15 +1565,22 @@ export const RoomCanvas: React.FC<RoomCanvasProps> = ({
                       vectorEffect="non-scaling-stroke"
                     />
                     <rect
-                      x={midX - 24}
-                      y={midY - 16}
-                      width={48}
-                      height={16}
-                      rx={4}
+                      x={midX - (lenBox.width / 2) * screenPx}
+                      y={midY - lenBox.height * screenPx}
+                      width={lenBox.width * screenPx}
+                      height={lenBox.height * screenPx}
+                      rx={5 * screenPx}
                       fill={canvasColors.outsideRoom}
                       stroke={isDark ? '#94a3b877' : '#64748b77'}
+                      vectorEffect="non-scaling-stroke"
                     />
-                    <text x={midX} y={midY - 4} fill={isDark ? '#e2e8f0' : '#1e293b'} fontSize="11" textAnchor="middle">
+                    <text
+                      x={midX}
+                      y={midY - (HOVER_LABEL_HEIGHT_PX / 2 - 4.5) * screenPx}
+                      fill={isDark ? '#e2e8f0' : '#1e293b'}
+                      fontSize={CANVAS_LABEL_FONT_PX * screenPx}
+                      textAnchor="middle"
+                    >
                       {lenLabel}
                     </text>
                   </g>
@@ -1587,7 +1661,13 @@ export const RoomCanvas: React.FC<RoomCanvasProps> = ({
                 />
                 <circle cx={fx} cy={fy} r={4} fill="#a855f7" />
                 <circle cx={tx} cy={ty} r={4} fill="#a855f7" />
-                <text x={midX + 6} y={midY - 6} fill="#c084fc" fontSize="11" pointerEvents="none">
+                <text
+                  x={midX + 6 * screenPx}
+                  y={midY - 6 * screenPx}
+                  fill="#c084fc"
+                  fontSize={CANVAS_LABEL_FONT_PX * screenPx}
+                  pointerEvents="none"
+                >
                   {lenLabel}
                 </text>
               </g>
@@ -1811,6 +1891,7 @@ export const RoomCanvas: React.FC<RoomCanvasProps> = ({
                   x={canvasDoorPos.x}
                   y={canvasDoorPos.y}
                   label="Door is locked - select it to unlock"
+                  unit={screenPx}
                 />
               )}
             </g>
@@ -1907,6 +1988,7 @@ export const RoomCanvas: React.FC<RoomCanvasProps> = ({
                   x={canvasPos.x}
                   y={canvasPos.y}
                   label="Furniture is locked - select it to unlock"
+                  unit={screenPx}
                 />
               )}
             </g>
@@ -2043,7 +2125,8 @@ export const RoomCanvas: React.FC<RoomCanvasProps> = ({
             const radarPath = radarPoints.map(toCanvasCoord);
             const pathData = radarPath.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ') + ' Z';
 
-            const iconSize = markerSize;
+            // Screen-sized marker: constant on screen at every zoom level.
+            const iconSize = markerPx * screenPx;
             const iconRotationDeg = safePlacement.mountType === 'ceiling' ? (safePlacement.rotationDeg ?? 0) : 0;
 
             return (
@@ -2072,7 +2155,7 @@ export const RoomCanvas: React.FC<RoomCanvasProps> = ({
 
                 {/* Device marker is independent from coverage. */}
                 {showDevice && (deviceMarkerStyle === 'node' ? (
-                  <circle cx={px} cy={py} r={Math.max(4, iconSize / 3)} fill="#38bdf880" stroke="#e0f2fe" strokeWidth={1.5} opacity={markerOpacity} />
+                  <circle cx={px} cy={py} r={Math.max(4 * screenPx, iconSize / 3)} fill="#38bdf880" stroke="#e0f2fe" strokeWidth={1.5 * screenPx} opacity={markerOpacity} />
                 ) : deviceIconUrl ? (
                   <g transform={`translate(${px}, ${py}) rotate(${iconRotationDeg})`} opacity={markerOpacity}>
                     <image
@@ -2093,7 +2176,7 @@ export const RoomCanvas: React.FC<RoomCanvasProps> = ({
                       r={iconSize / 3}
                       fill="#3b82f6"
                       stroke="#1d4ed8"
-                      strokeWidth={2}
+                      strokeWidth={2 * screenPx}
                       style={{ cursor: 'default', pointerEvents: 'none' }}
                     />
                     <line
@@ -2102,7 +2185,7 @@ export const RoomCanvas: React.FC<RoomCanvasProps> = ({
                       x2={px + Math.cos(rotationRad) * iconSize / 2}
                       y2={py + Math.sin(rotationRad) * iconSize / 2}
                       stroke="#ffffff"
-                      strokeWidth={3}
+                      strokeWidth={3 * screenPx}
                       strokeLinecap="round"
                       style={{ pointerEvents: 'none' }}
                     />
@@ -2223,7 +2306,8 @@ export const RoomCanvas: React.FC<RoomCanvasProps> = ({
             const radarPath = radarPoints.map(toCanvasCoord);
             const pathData = radarPath.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ') + ' Z';
 
-            const iconSize = markerSize;
+            // Screen-sized marker: constant on screen at every zoom level.
+            const iconSize = markerPx * screenPx;
             const iconRotationDeg = safePlacement.mountType === 'ceiling' ? (safePlacement.rotationDeg ?? 0) : 0;
 
             return (
@@ -2251,7 +2335,7 @@ export const RoomCanvas: React.FC<RoomCanvasProps> = ({
 
                 {showDevice && <g opacity={markerOpacity} style={{ pointerEvents: 'none' }}>
                 {deviceMarkerStyle === 'node' ? (
-                  <circle cx={px} cy={py} r={Math.max(4, iconSize / 3)} fill="#38bdf880" stroke="#e0f2fe" strokeWidth={1.5} />
+                  <circle cx={px} cy={py} r={Math.max(4 * screenPx, iconSize / 3)} fill="#38bdf880" stroke="#e0f2fe" strokeWidth={1.5 * screenPx} />
                 ) : deviceIconUrl ? (
                   <g transform={`translate(${px}, ${py}) rotate(${iconRotationDeg})`}>
                     <image
@@ -2274,7 +2358,7 @@ export const RoomCanvas: React.FC<RoomCanvasProps> = ({
                       r={iconSize / 3}
                       fill="#3b82f6"
                       stroke="#1d4ed8"
-                      strokeWidth={2}
+                      strokeWidth={2 * screenPx}
                       style={{
                         cursor: devicePositionLocked ? (onDeviceClick ? 'pointer' : 'not-allowed') : 'grab',
                       }}
@@ -2285,7 +2369,7 @@ export const RoomCanvas: React.FC<RoomCanvasProps> = ({
                       x2={px + Math.cos(rotationRad) * iconSize / 2}
                       y2={py + Math.sin(rotationRad) * iconSize / 2}
                       stroke="#ffffff"
-                      strokeWidth={3}
+                      strokeWidth={3 * screenPx}
                       strokeLinecap="round"
                       // Drawn over the icon, so it must not steal its clicks.
                       style={{ pointerEvents: 'none' }}
@@ -2295,13 +2379,14 @@ export const RoomCanvas: React.FC<RoomCanvasProps> = ({
                 </g>}
                 {showDevice && renderPlannedMarker(px, py, iconSize)}
                 {showDevice && (
-                  <circle cx={px} cy={py} r={Math.max(22, iconSize / 2)} fill="transparent" onPointerDown={handleDevicePointerDown} onPointerUp={handleDevicePointerUp} style={{ cursor: devicePositionLocked ? (onDeviceClick ? 'pointer' : 'not-allowed') : 'grab' }} aria-label="Device marker" />
+                  <circle cx={px} cy={py} r={Math.max(22 * screenPx, iconSize / 2)} fill="transparent" onPointerDown={handleDevicePointerDown} onPointerUp={handleDevicePointerUp} style={{ cursor: devicePositionLocked ? (onDeviceClick ? 'pointer' : 'not-allowed') : 'grab' }} aria-label="Device marker" />
                 )}
                 {showDevice && devicePositionLocked && showLockIndicators && (
                   <LockBadge
                     x={px + iconSize / 2}
                     y={py - iconSize / 2}
                     label="Device position is locked - rotation is still adjustable"
+                    unit={screenPx}
                   />
                 )}
               </g>
@@ -2330,6 +2415,8 @@ export const RoomCanvas: React.FC<RoomCanvasProps> = ({
               const { x: cx, y: cy } = toCanvasCoord(p);
               return (
                 <g key={`pt-${idx}`}>
+                  {/* Compact visible dot; the transparent circle is the grab area.
+                      It inherits pointer-events: none in door placement mode. */}
                   <circle
                     cx={cx}
                     cy={cy}
@@ -2338,6 +2425,13 @@ export const RoomCanvas: React.FC<RoomCanvasProps> = ({
                     stroke="#e0f2fe"
                     strokeWidth={handleStrokeWidth}
                     vectorEffect="non-scaling-stroke"
+                    style={{ pointerEvents: 'none' }}
+                  />
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r={handleHitRadius}
+                    fill="transparent"
                     onPointerDown={handleDragStart(idx)}
                   />
                 </g>
@@ -2358,50 +2452,43 @@ export const RoomCanvas: React.FC<RoomCanvasProps> = ({
               const { x: x2, y: y2 } = toCanvasCoord(next);
               return (
                 <>
-                  <rect
-                    x={x1 - endpointHandleSize / 2}
-                    y={y1 - endpointHandleSize / 2}
-                    width={endpointHandleSize}
-                    height={endpointHandleSize}
-                    fill="#0ea5e9"
-                    stroke="#e0f2fe"
-                    strokeWidth={handleStrokeWidth}
-                    rx={endpointHandleRadius}
-                    vectorEffect="non-scaling-stroke"
-                    onPointerDown={(e) => {
-                      e.stopPropagation();
-                      if (e.cancelable) e.preventDefault();
-                      capturePointer(e);
-                      if (onEndpointDragStart) {
-                        const world = toWorldFromEvent(e as any) ?? { x: p.x, y: p.y };
-                        onEndpointDragStart(selectedSegment, 'start', world);
-                        suppressClickRef.current = true;
-                        onDragStateChange?.(true);
-                      }
-                    }}
-                  />
-                  <rect
-                    x={x2 - endpointHandleSize / 2}
-                    y={y2 - endpointHandleSize / 2}
-                    width={endpointHandleSize}
-                    height={endpointHandleSize}
-                    fill="#0ea5e9"
-                    stroke="#e0f2fe"
-                    strokeWidth={handleStrokeWidth}
-                    rx={endpointHandleRadius}
-                    vectorEffect="non-scaling-stroke"
-                    onPointerDown={(e) => {
-                      e.stopPropagation();
-                      if (e.cancelable) e.preventDefault();
-                      capturePointer(e);
-                      if (onEndpointDragStart) {
-                        const world = toWorldFromEvent(e as any) ?? { x: next.x, y: next.y };
-                        onEndpointDragStart(selectedSegment, 'end', world);
-                        suppressClickRef.current = true;
-                        onDragStateChange?.(true);
-                      }
-                    }}
-                  />
+                  {/* Compact visible squares; the transparent circles are the grab areas. */}
+                  {([
+                    { end: 'start' as const, point: p, x: x1, y: y1 },
+                    { end: 'end' as const, point: next, x: x2, y: y2 },
+                  ]).map(({ end, point, x, y }) => (
+                    <g key={`endpoint-${end}`}>
+                      <rect
+                        x={x - endpointHandleSize / 2}
+                        y={y - endpointHandleSize / 2}
+                        width={endpointHandleSize}
+                        height={endpointHandleSize}
+                        fill="#0ea5e9"
+                        stroke="#e0f2fe"
+                        strokeWidth={handleStrokeWidth}
+                        rx={endpointHandleRadius}
+                        vectorEffect="non-scaling-stroke"
+                        style={{ pointerEvents: 'none' }}
+                      />
+                      <circle
+                        cx={x}
+                        cy={y}
+                        r={handleHitRadius}
+                        fill="transparent"
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          if (e.cancelable) e.preventDefault();
+                          capturePointer(e);
+                          if (onEndpointDragStart) {
+                            const world = toWorldFromEvent(e as any) ?? { x: point.x, y: point.y };
+                            onEndpointDragStart(selectedSegment, end, world);
+                            suppressClickRef.current = true;
+                            onDragStateChange?.(true);
+                          }
+                        }}
+                      />
+                    </g>
+                  ))}
                 </>
               );
             })()}
@@ -2525,6 +2612,7 @@ export const RoomCanvas: React.FC<RoomCanvasProps> = ({
           })}
         </g>
       </svg>
+      {wallLengthEditor}
     </div>
   );
 };
