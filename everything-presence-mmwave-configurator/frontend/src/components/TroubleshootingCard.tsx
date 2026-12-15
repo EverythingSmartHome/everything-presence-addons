@@ -15,6 +15,7 @@ import {
   subscribeDebugCapture,
 } from '../debug/debugCapture';
 import { formatRemaining } from '../utils/debugCaptureUtils';
+import { defaultReassignTarget, reassignDisabledReason } from '../utils/reassignTarget';
 
 const STATUS_LABELS: Record<string, string> = {
   renamed: 'renamed',
@@ -107,31 +108,32 @@ export const TroubleshootingCard: React.FC = () => {
     });
 
   const reassignTargetFor = (device: DeviceMappingDiagnosis): string =>
-    device.reassignment?.pendingReassignTo ??
-    reassignTargets[device.deviceId] ??
-    device.suggestedDeviceId ??
-    device.reassignment?.eligibleDevices.find((d) => !d.hasMapping)?.id ??
-    '';
+    defaultReassignTarget(device.reassignment, reassignTargets[device.deviceId], device.suggestedDeviceId);
 
   const handleReassign = (device: DeviceMappingDiagnosis) => {
     const targetId = reassignTargetFor(device);
+    if (reassignDisabledReason(device.reassignment, targetId)) return;
     const target = device.reassignment?.eligibleDevices.find((d) => d.id === targetId) ??
       (targetId && targetId === device.reassignment?.pendingReassignTo ? { id: targetId, name: targetId } : undefined);
     if (!target) return;
     const confirmed = window.confirm(
       `Move the entity mapping, zone backups, rooms and saved connection details of "${
         device.deviceName || device.deviceId
-      }" to "${target.name}"? The old mapping file is kept as a .migrated copy.`,
+      }" to "${target.name}"? Copies of rooms.json and zone-backups.json are saved in the add-on data folder first, ` +
+        'and the old mapping file is kept as a .migrated copy.',
     );
     if (!confirmed) return;
     void run('reassign', async () => {
       const result = await reassignDeviceMapping(device.deviceId, target.id);
       setDiagnostics(await fetchMappingDiagnostics());
+      const copies = result.dataFileBackups?.length
+        ? ` Copies taken before the move: ${result.dataFileBackups.join(', ')}.`
+        : '';
       setMessage({
         kind: 'success',
-        text: result.needsResync
+        text: (result.needsResync
           ? `Moved "${device.deviceName || device.deviceId}" to "${target.name}". Some entities did not belong to that device and were cleared: run Re-sync Entities for its room.`
-          : `Moved "${device.deviceName || device.deviceId}" to "${target.name}".`,
+          : `Moved "${device.deviceName || device.deviceId}" to "${target.name}".`) + copies,
       });
     });
   };
@@ -318,7 +320,11 @@ export const TroubleshootingCard: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => handleReassign(device)}
-                          disabled={busy !== null || !reassignTargetFor(device)}
+                          disabled={
+                            busy !== null ||
+                            reassignDisabledReason(device.reassignment, reassignTargetFor(device)) !== null
+                          }
+                          title={reassignDisabledReason(device.reassignment, reassignTargetFor(device)) ?? undefined}
                           className="rounded-lg border border-amber-500/60 px-2 py-1 text-xs font-semibold text-amber-100 hover:bg-amber-500/10 disabled:opacity-50"
                         >
                           {busy === 'reassign'
@@ -327,6 +333,11 @@ export const TroubleshootingCard: React.FC = () => {
                               ? 'Finish move'
                               : 'Reassign to…'}
                         </button>
+                        {reassignDisabledReason(device.reassignment, reassignTargetFor(device)) && (
+                          <div className="w-full text-amber-200">
+                            {reassignDisabledReason(device.reassignment, reassignTargetFor(device))}
+                          </div>
+                        )}
                       </div>
                     ) : (
                       <div>No ESPHome device of the same model is available to move it to.</div>

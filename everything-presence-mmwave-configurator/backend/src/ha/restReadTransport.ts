@@ -337,6 +337,11 @@ export class RestReadTransport implements IHaReadTransport {
     }
   }
 
+  /**
+   * Service lookups need the WebSocket API. The empty lists returned here mean "unknown", not
+   * "no services": callers that rewrite stored service mappings (device reassignment) check
+   * `activeTransport === 'rest'` and keep what they have.
+   */
   async getServicesForTarget(_target: HaTarget, _expandGroup: boolean = true): Promise<string[]> {
     logger.debug('RestReadTransport: getServicesForTarget not supported, returning empty list');
     return [];

@@ -41,6 +41,7 @@ import { DeviceMapping, discoverAndSaveMapping } from '../api/deviceMappings';
 import { fetchPolygonZonesFromDevice } from '../api/zones';
 import { compareVersions, getZoneMigrationThreshold, requiresZoneMigration } from '../utils/firmware';
 import { resolveEntityPrefix } from '../utils/entityUtils';
+import { firmwareServiceProblem } from '../utils/firmwareServiceCheck';
 import { describePolygonSaveFailure } from '../utils/polygonSaveResult';
 import { resolveZoneLimits } from '../utils/zoneCapabilities';
 import polygonMigrationGraphic from '../assets/polygon-migration.png';
@@ -119,6 +120,8 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
   const [bridgePhase, setBridgePhase] = useState<'idle' | 'checking_version' | 'resyncing' | 'error'>('idle');
   const [bridgeStatusMessage, setBridgeStatusMessage] = useState<string | null>(null);
   const migrationStepStartRef = useRef<Record<string, number>>({});
+  // Why the last firmware check could not run (missing mapping or firmware service).
+  const [serviceProblem, setServiceProblem] = useState<string | null>(null);
   const { getMapping, refreshMapping } = useDeviceMappings();
 
   const normalizeModelKey = (value?: string | null): string => {
@@ -144,13 +147,13 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
       label: string,
     ): Promise<DeviceMapping | null> => {
       const mapping = backupMapping ?? (await getMapping(deviceId));
-      const mapped = mapping?.serviceMappings?.[serviceKey];
-      if (!mapped) {
-        onErrorRef.current(
-          `${label} service not mapped. Run re-sync entities and confirm firmware services.`,
-        );
+      const problem = firmwareServiceProblem(mapping, serviceKey, label);
+      if (problem) {
+        setServiceProblem(problem);
+        onErrorRef.current(problem);
         return null;
       }
+      setServiceProblem(null);
       return mapping ?? null;
     },
     [backupMapping, getMapping],
@@ -538,6 +541,7 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
     setDeviceConfig(null);
     setAvailableUpdates([]);
     setSelectedUpdate(null);
+    setServiceProblem(null);
     if (needsBridge) {
       setUpdateStatus('idle');
       setCheckingUpdates(false);
@@ -2631,7 +2635,17 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
 
               {updateStatus === 'idle' && updateModalOpen && (
                 <div className="space-y-4">
-                  {!deviceConfig && (
+                  {!deviceConfig && serviceProblem && (
+                    <div
+                      role="alert"
+                      className="rounded-xl border border-amber-500/50 bg-amber-500/10 p-4 text-sm text-amber-100"
+                    >
+                      <div className="mb-1 font-semibold text-amber-200">Cannot check for updates</div>
+                      <p className="text-xs text-amber-100/90">{serviceProblem}</p>
+                    </div>
+                  )}
+
+                  {!deviceConfig && !serviceProblem && (
                     <div className="rounded-xl border border-slate-700/60 bg-slate-800/40 p-4 text-sm text-slate-300">
                       Ready to check for updates.
                     </div>

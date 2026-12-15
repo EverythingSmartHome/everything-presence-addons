@@ -63,6 +63,8 @@ export interface ReassignResult {
   newDeviceId: string;
   /** Some references did not belong to the new device and were cleared: run Re-sync Entities. */
   needsResync?: boolean;
+  /** Copies of rooms.json / zone-backups.json taken in the add-on data folder before the move. */
+  dataFileBackups?: string[];
 }
 
 /** Move a mapping left on a vanished device record (and its data) to the chosen device. */
