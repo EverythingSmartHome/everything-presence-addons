@@ -46,6 +46,7 @@ interface ZoneCanvasProps {
   fieldOfViewDeg?: number;
   maxRangeMeters?: number;
   deviceIconUrl?: string;
+  displayUnits?: 'metric' | 'imperial';
   clipRadarToWalls?: boolean;
   showRadar?: boolean;
   heightCoverage?: {
@@ -114,6 +115,7 @@ export const ZoneCanvas: React.FC<ZoneCanvasProps> = ({
   fieldOfViewDeg,
   maxRangeMeters,
   deviceIconUrl,
+  displayUnits,
   clipRadarToWalls,
   showRadar,
   heightCoverage,
@@ -531,6 +533,7 @@ export const ZoneCanvas: React.FC<ZoneCanvasProps> = ({
       fieldOfViewDeg={fieldOfViewDeg}
       maxRangeMeters={maxRangeMeters}
       deviceIconUrl={deviceIconUrl}
+      displayUnits={displayUnits}
       clipRadarToWalls={clipRadarToWalls}
       showRadar={showRadar}
       heightCoverage={heightCoverage}
