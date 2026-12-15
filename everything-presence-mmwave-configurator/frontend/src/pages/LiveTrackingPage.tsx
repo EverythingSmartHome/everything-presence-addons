@@ -1,3 +1,5 @@
+import { formatSnapPresetLabel } from '../utils/snapLabels';
+import { formatCursorPosition } from '../utils/displayMeasurements';
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { DiscoveredDevice, DeviceProfile, RoomConfig, LiveState, ZonePolygon } from '../api/types';
 import { fetchDevices, fetchProfiles, fetchSettings, ingressAware } from '../api/client';
@@ -127,6 +129,7 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
   const [polygonZones, setPolygonZones] = useState<ZonePolygon[]>([]);
   // Display settings (persisted to localStorage) - includes heatmap settings
   const {
+    units: displayUnits,
     showWalls, setShowWalls,
     showFurniture, setShowFurniture,
     showDoors, setShowDoors,
@@ -1203,6 +1206,7 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
             selectedId={null}
             onSelect={() => {}}
             rangeMm={rangeMm}
+            displayUnits={displayUnits}
             snapGridMm={snapGridMm}
             height="100%"
             zoom={zoom}
@@ -2693,13 +2697,12 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
                   }`}
                   onClick={() => setSnapGridMm(v)}
                 >
-                  {v === 0 ? 'Off' : `${v}mm`}
+                  {formatSnapPresetLabel(v, displayUnits)}
                 </button>
               ))}
             </div>
             <div className="mt-1 text-[10px] text-slate-400">
-              Cursor: X {cursorPos ? (cursorPos.x / 1000).toFixed(2) : '--'}m, Y{' '}
-              {cursorPos ? (cursorPos.y / 1000).toFixed(2) : '--'}m
+              {formatCursorPosition(cursorPos, displayUnits)}
             </div>
           </div>
 
@@ -3005,13 +3008,13 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
                       : 'border-slate-700 bg-slate-800 text-slate-200'
                   }`}
                 >
-                  {value === 0 ? 'Off' : `${value}mm`}
+                  {formatSnapPresetLabel(value, displayUnits)}
                 </button>
               ))}
             </div>
           </div>
           <div className="rounded-lg border border-slate-700 bg-slate-800/50 px-3 py-2 text-xs text-slate-400">
-            Cursor: X {cursorPos ? (cursorPos.x / 1000).toFixed(2) : '--'}m, Y {cursorPos ? (cursorPos.y / 1000).toFixed(2) : '--'}m
+            {formatCursorPosition(cursorPos, displayUnits)}
           </div>
         </div>
       </CanvasMobileSheet>
