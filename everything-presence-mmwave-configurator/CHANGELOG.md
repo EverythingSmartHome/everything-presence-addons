@@ -1,3 +1,8 @@
+## 2.2.8
+* Device list hangs after Home Assistant restart until add-on restarts by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/457
+* Imperial units missing from device height and dashboard snap controls by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/465
+* Room canvas labels, Planned marker and wall handles too large by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/467
+
 ## 2.2.7
 * Discovery maps one zone's off-delay entity to every zone by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/446
 * Renamed entities not matched on Lites with new-format ESPHome unique IDs by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/448
