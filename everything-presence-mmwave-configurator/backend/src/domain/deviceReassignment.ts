@@ -1,3 +1,5 @@
+import fs from 'fs';
+import path from 'path';
 import { deviceMappingStorage, parseFirmwareVersion, type DeviceMapping } from '../config/deviceMappingStorage';
 import { canonicalKeyPairs } from './mappingUtils';
 import { objectIdFromNewFormatUniqueId, toEsphomeObjectId } from './entityDiscovery';
@@ -96,6 +98,8 @@ export interface MoveResult {
     firmwareMigration: boolean;
   };
   archivedMappingFile?: string | null;
+  /** Copies of rooms.json / zone-backups.json taken before the move (file names in the data dir). */
+  dataFileBackups?: string[];
   /** True when some references could not be resolved for the new device: run Re-sync Entities. */
   needsResync?: boolean;
   /** Mapping keys cleared because their entity does not belong to the new device. */
@@ -136,7 +140,42 @@ export interface ReassignmentStores {
   rekeyDeviceApi(oldId: string, newId: string): boolean;
   rekeyFirmwareCache(oldId: string, newId: string): number;
   rekeyFirmwareMigration(oldId: string, newId: string): boolean;
+  /**
+   * Copy the shared data files a move rewrites (rooms.json, zone-backups.json) to timestamped
+   * files next to them, before anything is changed. Returns the copies' file names.
+   */
+  backupDataFiles(): string[];
 }
+
+/** Shared data files a move rewrites in place; copied before every move. */
+export const REASSIGN_BACKUP_FILES = ['rooms.json', 'zone-backups.json'];
+
+const defaultDataDir = (): string => process.env.DATA_DIR ?? '/config/everything-presence-zone-configurator';
+
+/**
+ * Copy each existing file of `files` in `dataDir` to `<name>.pre-reassign-<timestamp>` in the
+ * same directory (a counter is added if that name is taken). Missing files are skipped; a
+ * failed copy throws, so the move does not start without its safety copy.
+ */
+export const backupDataFilesBeforeReassign = (
+  dataDir: string = defaultDataDir(),
+  files: string[] = REASSIGN_BACKUP_FILES,
+  now: Date = new Date()
+): string[] => {
+  const stamp = now.toISOString().replace(/[:.]/g, '-');
+  const copies: string[] = [];
+  for (const file of files) {
+    const source = path.join(dataDir, file);
+    if (!fs.existsSync(source)) continue;
+    let target = path.join(dataDir, `${file}.pre-reassign-${stamp}`);
+    for (let n = 1; fs.existsSync(target); n += 1) {
+      target = path.join(dataDir, `${file}.pre-reassign-${stamp}-${n}`);
+    }
+    fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);
+    copies.push(path.basename(target));
+  }
+  return copies;
+};
 
 export const defaultReassignmentStores: ReassignmentStores = {
   listMappings: () => deviceMappingStorage.listMappings(),
@@ -149,6 +188,7 @@ export const defaultReassignmentStores: ReassignmentStores = {
   rekeyDeviceApi: (oldId, newId) => deviceApiStorage.rekeyDevice(oldId, newId),
   rekeyFirmwareCache: (oldId, newId) => firmwareStorage.rekeyDevice(oldId, newId),
   rekeyFirmwareMigration: (oldId, newId) => firmwareMigrationStorage.rekeyDevice(oldId, newId),
+  backupDataFiles: () => backupDataFilesBeforeReassign(),
 };
 
 /** Service mapping keys the add-on resolves per device, by ESPHome service suffix. */
@@ -424,7 +464,11 @@ export interface DeviceReassignmentDeps {
   readTransport: Partial<
     Pick<
       IHaReadTransport,
-      'listDevicesDetailed' | 'listEntityRegistryDetailed' | 'getServicesForTarget' | 'getServicesByDomain'
+      | 'listDevicesDetailed'
+      | 'listEntityRegistryDetailed'
+      | 'getServicesForTarget'
+      | 'getServicesByDomain'
+      | 'activeTransport'
     >
   >;
   esphomeEntries?: EsphomeEntryLookup;
@@ -661,33 +705,58 @@ export class DeviceReassignmentService {
 
   /**
    * Services and node name for the target, resolved for the target device itself
-   * (services registered for its device id, or its own node name's services). Source
-   * values that do not resolve for the target are dropped.
+   * (services registered for its device id, or its own node name's services).
+   *
+   * The node name always comes from the target's own ESPHome identifier. When services can
+   * be looked up, source values that do not resolve for the target are dropped. When they
+   * cannot (the REST transport has no service lookup, or every lookup failed), ownership of a
+   * stored service cannot be proven, so no service is kept and the result is reported as
+   * unknown (`servicesKnown: false`): the caller flags the mapping for Re-sync Entities.
    */
   private async resolveTargetServices(
     target: DeviceRegistryEntry | undefined,
     source: DeviceMapping
-  ): Promise<{ esphomeNodeName?: string; serviceMappings: Record<string, string> }> {
+  ): Promise<{ esphomeNodeName?: string; serviceMappings: Record<string, string>; servicesKnown: boolean }> {
     const serviceMappings: Record<string, string> = {};
-    if (!target) return { serviceMappings };
-    const node = extractEsphomeNodeName(target);
+    if (!target) return { serviceMappings, servicesKnown: true };
+    const node = extractEsphomeNodeName(target) || undefined;
+    const transport = this.deps.readTransport;
+    const lookupSupported =
+      transport.activeTransport !== 'rest' &&
+      (typeof transport.getServicesForTarget === 'function' || typeof transport.getServicesByDomain === 'function');
+    let lookupSucceeded = false;
+
     let forTarget: string[] = [];
-    try {
-      forTarget = (await this.deps.readTransport.getServicesForTarget?.({ device_id: [target.id] })) ?? [];
-    } catch {
-      forTarget = [];
+    if (lookupSupported && typeof transport.getServicesForTarget === 'function') {
+      try {
+        forTarget = (await transport.getServicesForTarget({ device_id: [target.id] })) ?? [];
+        lookupSucceeded = true;
+      } catch {
+        forTarget = [];
+      }
     }
     let domainServices: string[] | null = null;
     const domain = async (): Promise<string[]> => {
       if (domainServices === null) {
-        try {
-          domainServices = (await this.deps.readTransport.getServicesByDomain?.('esphome')) ?? [];
-        } catch {
-          domainServices = [];
+        domainServices = [];
+        if (lookupSupported && typeof transport.getServicesByDomain === 'function') {
+          try {
+            domainServices = (await transport.getServicesByDomain('esphome')) ?? [];
+            lookupSucceeded = true;
+          } catch {
+            domainServices = [];
+          }
         }
       }
       return domainServices;
     };
+    if (lookupSupported) await domain();
+
+    if (!lookupSupported || !lookupSucceeded) {
+      // Unknown: no stored service can be proven to belong to the target, so none is kept.
+      return { esphomeNodeName: node, serviceMappings, servicesKnown: false };
+    }
+
     const ownService = async (service: string): Promise<boolean> =>
       forTarget.includes(service) ||
       (Boolean(node) && service.startsWith(`esphome.${node}_`) && (await domain()).includes(service));
@@ -702,8 +771,7 @@ export class DeviceReassignmentService {
       if (serviceMappings[key] || KNOWN_SERVICE_SUFFIXES[key]) continue;
       if (typeof service === 'string' && (await ownService(service))) serviceMappings[key] = service;
     }
-    const resolved = Object.keys(serviceMappings).length > 0;
-    return { esphomeNodeName: resolved ? node : undefined, serviceMappings };
+    return { esphomeNodeName: node, serviceMappings, servicesKnown: true };
   }
 
   /** The source mapping rebuilt for the target device; nothing that belongs to another device is kept. */
@@ -718,10 +786,15 @@ export class DeviceReassignmentService {
     const clearedServices = Object.keys(source.serviceMappings ?? {}).filter((key) => !services.serviceMappings[key]);
     const nodeCleared = Boolean(source.esphomeNodeName) && !services.esphomeNodeName;
     const clearedKeys = reportableKeys(refs.clearedKeys);
-    const needsResync = refs.clearedKeys.length > 0 || clearedServices.length > 0 || nodeCleared;
+    // Services could not be looked up (REST or failed lookups): none were kept, so the
+    // firmware services must be re-resolved with Re-sync Entities.
+    const servicesUnverifiable = !services.servicesKnown;
+    const needsResync =
+      refs.clearedKeys.length > 0 || clearedServices.length > 0 || nodeCleared || servicesUnverifiable;
     const sameServices =
+      !servicesUnverifiable &&
       JSON.stringify(Object.entries(source.serviceMappings ?? {}).sort()) ===
-      JSON.stringify(Object.entries(services.serviceMappings).sort());
+        JSON.stringify(Object.entries(services.serviceMappings).sort());
     const firmware = parseFirmwareVersion(target?.sw_version);
 
     const { pendingReassignTo: _pending, needsResync: _previous, ...rest } = source;
@@ -752,6 +825,7 @@ export class DeviceReassignmentService {
           clearedKeys,
           clearedServices,
           nodeCleared,
+          servicesKnown: services.servicesKnown,
         },
         'Re-resolved device mapping references for the new device'
       );
@@ -762,6 +836,7 @@ export class DeviceReassignmentService {
   /**
    * The one move used by both automatic and user-confirmed reassignment.
    *
+   * 0. rooms.json and zone-backups.json are copied to timestamped files in the data dir.
    * 1. The destination is journaled on the SOURCE mapping (`pendingReassignTo`) before any
    *    store changes, so an interrupted move resumes to the same device and cannot be
    *    redirected.
@@ -794,6 +869,12 @@ export class DeviceReassignmentService {
         'The chosen device already has its own mapping. It is never overwritten or merged.',
         409
       );
+    }
+
+    // 0. Safety copies of the shared files this move rewrites; no copy, no move.
+    const dataFileBackups = this.stores.backupDataFiles();
+    if (dataFileBackups.length > 0) {
+      logger.info({ oldId: oldDeviceId, newId: newDeviceId, dataFileBackups }, 'Copied data files before device reassignment');
     }
 
     // 1. Journal the destination on the source before anything moves.
@@ -840,6 +921,7 @@ export class DeviceReassignmentService {
       newDeviceId,
       moved,
       archivedMappingFile,
+      dataFileBackups,
       needsResync,
       clearedKeys,
     };

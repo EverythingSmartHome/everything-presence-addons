@@ -45,7 +45,7 @@ import { getDeviceIconUrl } from '../utils/deviceIcon';
 import { resolveCoverageFov, resolveTrackingCoverageFov } from '../utils/coverage';
 import { resolveZoneLimits, roomSupportsZoneEditing } from '../utils/zoneCapabilities';
 import { usesPolygonOnlyZones } from '../utils/firmware';
-import { resolveEntityPrefix } from '../utils/entityUtils';
+import { resolveEntityPrefix, shouldPersistDeviceZones, zoneRequestPrefix } from '../utils/entityUtils';
 import { isPlannedRoom, plannedModelLabel, roomOptionLabel } from '../utils/plannedRoom';
 import { resolveCoverageOverlays } from '../utils/plannedPlacement';
 import {
@@ -591,18 +591,24 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
         return;
       }
 
-      loadedRoomRef.current = selectedRoom.id;
+      // A device with a stored mapping is read through its id; the prefix is optional.
+      const entityNamePrefix = zoneRequestPrefix(
+        resolveEntityPrefix({
+          entityMappings: selectedRoom.entityMappings,
+          entityNamePrefix: selectedRoom.entityNamePrefix,
+          mappingPrefix: selectedDeviceMapping?.esphomeNodeName,
+          devicePrefix: selectedDevice?.entityNamePrefix,
+          mappingEntities: selectedDeviceMapping?.mappings,
+        }),
+        deviceHasValidMappings,
+      );
 
-      const entityNamePrefix = resolveEntityPrefix({
-        entityMappings: selectedRoom.entityMappings,
-        entityNamePrefix: selectedRoom.entityNamePrefix,
-        mappingPrefix: selectedDeviceMapping?.esphomeNodeName,
-        devicePrefix: selectedDevice?.entityNamePrefix,
-      });
-
-      if (!entityNamePrefix) {
+      if (entityNamePrefix === null) {
+        // Not marked as loaded: retried once the device mapping arrives.
         return;
       }
+
+      loadedRoomRef.current = selectedRoom.id;
 
       try {
         if (polygonOnlyZones) {
@@ -620,7 +626,13 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
         // Device zones contain coordinates only - labels are stored separately in device mapping
         // No need to merge labels here, they're loaded from device mapping via getZoneLabels
 
-        // Always sync device zones to local storage (device is source of truth for coordinates)
+        // An empty read may only mean the zone entities could not be resolved: keep the
+        // stored zones unless the read found zones or the mapping resolves every zone entity.
+        if (!shouldPersistDeviceZones(deviceZones, selectedDeviceMapping?.mappings, selectedProfile?.entities)) {
+          return;
+        }
+
+        // Sync device zones to local storage (device is source of truth for coordinates)
         const updatedRoom = { ...selectedRoom, zones: deviceZones };
 
         // Update local state
@@ -641,7 +653,7 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
     };
 
     loadZonesFromDevice();
-  }, [selectedRoom?.id, selectedRoom?.deviceId, selectedRoom?.profileId, selectedRoom?.entityNamePrefix, selectedRoom?.entityMappings, devices, deviceHasValidMappings, polygonOnlyZones, pendingZonePush]);
+  }, [selectedRoom?.id, selectedRoom?.deviceId, selectedRoom?.profileId, selectedRoom?.entityNamePrefix, selectedRoom?.entityMappings, devices, deviceHasValidMappings, polygonOnlyZones, pendingZonePush, selectedDeviceMapping?.mappings, selectedProfile?.entities]);
 
   // ── Planned zones on a newly linked device ────────────────────────────
   const [resolvingPendingZones, setResolvingPendingZones] = useState(false);
@@ -649,13 +661,17 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
   /** Send the zones planned before the device was linked, then clear the flag. */
   const handleSendPlannedZones = async () => {
     if (!selectedRoom?.deviceId || !selectedRoom.profileId) return;
-    const entityNamePrefix = resolveEntityPrefix({
-      entityMappings: selectedRoom.entityMappings,
-      entityNamePrefix: selectedRoom.entityNamePrefix,
-      mappingPrefix: selectedDeviceMapping?.esphomeNodeName,
-      devicePrefix: selectedDevice?.entityNamePrefix,
-    });
-    if (!entityNamePrefix) {
+    const entityNamePrefix = zoneRequestPrefix(
+      resolveEntityPrefix({
+        entityMappings: selectedRoom.entityMappings,
+        entityNamePrefix: selectedRoom.entityNamePrefix,
+        mappingPrefix: selectedDeviceMapping?.esphomeNodeName,
+        devicePrefix: selectedDevice?.entityNamePrefix,
+        mappingEntities: selectedDeviceMapping?.mappings,
+      }),
+      deviceHasValidMappings,
+    );
+    if (entityNamePrefix === null) {
       setError('Cannot send zones: device entity name prefix not found');
       return;
     }
@@ -727,14 +743,18 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
         return;
       }
 
-      const entityNamePrefix = resolveEntityPrefix({
-        entityMappings: selectedRoom.entityMappings,
-        entityNamePrefix: selectedRoom.entityNamePrefix,
-        mappingPrefix: selectedDeviceMapping?.esphomeNodeName,
-        devicePrefix: selectedDevice?.entityNamePrefix,
-      });
+      const entityNamePrefix = zoneRequestPrefix(
+        resolveEntityPrefix({
+          entityMappings: selectedRoom.entityMappings,
+          entityNamePrefix: selectedRoom.entityNamePrefix,
+          mappingPrefix: selectedDeviceMapping?.esphomeNodeName,
+          devicePrefix: selectedDevice?.entityNamePrefix,
+          mappingEntities: selectedDeviceMapping?.mappings,
+        }),
+        deviceHasValidMappings,
+      );
 
-      if (!entityNamePrefix) {
+      if (entityNamePrefix === null) {
         setZoneAvailability({});
         setPolygonZonesAvailable(null);
         setEntryZonesAvailable(null);
@@ -775,14 +795,18 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
         return;
       }
 
-      const entityNamePrefix = resolveEntityPrefix({
-        entityMappings: selectedRoom.entityMappings,
-        entityNamePrefix: selectedRoom.entityNamePrefix,
-        mappingPrefix: selectedDeviceMapping?.esphomeNodeName,
-        devicePrefix: selectedDevice?.entityNamePrefix,
-      });
+      const entityNamePrefix = zoneRequestPrefix(
+        resolveEntityPrefix({
+          entityMappings: selectedRoom.entityMappings,
+          entityNamePrefix: selectedRoom.entityNamePrefix,
+          mappingPrefix: selectedDeviceMapping?.esphomeNodeName,
+          devicePrefix: selectedDevice?.entityNamePrefix,
+          mappingEntities: selectedDeviceMapping?.mappings,
+        }),
+        deviceHasValidMappings,
+      );
 
-      if (!entityNamePrefix) {
+      if (entityNamePrefix === null) {
         setPolygonModeStatus({ supported: false, enabled: false, controllable: false });
         return;
       }
@@ -830,14 +854,18 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
         return;
       }
 
-      const entityNamePrefix = resolveEntityPrefix({
-        entityMappings: selectedRoom.entityMappings,
-        entityNamePrefix: selectedRoom.entityNamePrefix,
-        mappingPrefix: selectedDeviceMapping?.esphomeNodeName,
-        devicePrefix: selectedDevice?.entityNamePrefix,
-      });
+      const entityNamePrefix = zoneRequestPrefix(
+        resolveEntityPrefix({
+          entityMappings: selectedRoom.entityMappings,
+          entityNamePrefix: selectedRoom.entityNamePrefix,
+          mappingPrefix: selectedDeviceMapping?.esphomeNodeName,
+          devicePrefix: selectedDevice?.entityNamePrefix,
+          mappingEntities: selectedDeviceMapping?.mappings,
+        }),
+        deviceHasValidMappings,
+      );
 
-      if (!entityNamePrefix) {
+      if (entityNamePrefix === null) {
         setPolygonLoad({ scope: polygonScope, status: 'error', error: 'Device entity name prefix not found. Check entity mappings.' });
         return;
       }
@@ -866,7 +894,7 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
     return () => { cancelled = true; };
   }, [polygonModeStatus.enabled, polygonScope, selectedRoom?.id, selectedRoom?.deviceId, selectedRoom?.profileId,
     selectedRoom?.entityNamePrefix, selectedRoom?.entityMappings, devices, deviceHasValidMappings,
-    selectedDeviceMapping?.esphomeNodeName, selectedDevice?.entityNamePrefix, polygonLoadAttempt]);
+    selectedDeviceMapping?.esphomeNodeName, selectedDeviceMapping?.mappings, selectedDevice?.entityNamePrefix, polygonLoadAttempt]);
 
   // Target overlay only: saved slice polygons remain in device coordinates.
   const deviceToRoom = (deviceX: number, deviceY: number) =>
@@ -1040,6 +1068,7 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
       entityNamePrefix: selectedRoom.entityNamePrefix,
       mappingPrefix: mapping?.esphomeNodeName,
       devicePrefix: selectedDevice?.entityNamePrefix,
+      mappingEntities: mapping?.mappings,
     });
 
     if (!profileId) {
@@ -1336,14 +1365,18 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
   const handleTogglePolygonMode = async () => {
     if (!selectedRoom?.deviceId || !selectedRoom?.profileId) return;
 
-    const entityNamePrefix = resolveEntityPrefix({
-      entityMappings: selectedRoom.entityMappings,
-      entityNamePrefix: selectedRoom.entityNamePrefix,
-      mappingPrefix: selectedDeviceMapping?.esphomeNodeName,
-      devicePrefix: selectedDevice?.entityNamePrefix,
-    });
+    const entityNamePrefix = zoneRequestPrefix(
+      resolveEntityPrefix({
+        entityMappings: selectedRoom.entityMappings,
+        entityNamePrefix: selectedRoom.entityNamePrefix,
+        mappingPrefix: selectedDeviceMapping?.esphomeNodeName,
+        devicePrefix: selectedDevice?.entityNamePrefix,
+        mappingEntities: selectedDeviceMapping?.mappings,
+      }),
+      deviceHasValidMappings,
+    );
 
-    if (!entityNamePrefix) return;
+    if (entityNamePrefix === null) return;
 
     setTogglingPolygonMode(true);
     try {
@@ -1460,17 +1493,21 @@ export const ZoneEditorPage: React.FC<ZoneEditorPageProps> = ({
     try {
       const effectiveProfile = selectedRoom.profileId ?? selectedProfileId;
 
-      const entityNamePrefix = resolveEntityPrefix({
-        entityMappings: selectedRoom.entityMappings,
-        entityNamePrefix: selectedRoom.entityNamePrefix,
-        mappingPrefix: selectedDeviceMapping?.esphomeNodeName,
-        devicePrefix: selectedDevice?.entityNamePrefix,
-      });
+      const entityNamePrefix = zoneRequestPrefix(
+        resolveEntityPrefix({
+          entityMappings: selectedRoom.entityMappings,
+          entityNamePrefix: selectedRoom.entityNamePrefix,
+          mappingPrefix: selectedDeviceMapping?.esphomeNodeName,
+          devicePrefix: selectedDevice?.entityNamePrefix,
+          mappingEntities: selectedDeviceMapping?.mappings,
+        }),
+        deviceHasValidMappings,
+      );
 
       // Set only from the write's own result: the zone endpoints answer 200
       // even when entity writes fail, and a thrown error skips this entirely.
       let pushClearsPending = false;
-      if (selectedRoom.deviceId && effectiveProfile && entityNamePrefix) {
+      if (selectedRoom.deviceId && effectiveProfile && entityNamePrefix !== null) {
         // Skip entityMappings if device has valid mappings stored
         const entityMappingsToUse = deviceHasValidMappings ? undefined : selectedRoom.entityMappings;
         if (polygonModeStatus.enabled) {

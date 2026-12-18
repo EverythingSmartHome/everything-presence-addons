@@ -34,7 +34,7 @@ import { useDeviceMappings, useDeviceMapping } from '../contexts/DeviceMappingsC
 import { getDeviceIconUrl } from '../utils/deviceIcon';
 import { resolveCoverageFov } from '../utils/coverage';
 import { usesPolygonOnlyZones } from '../utils/firmware';
-import { resolveEntityPrefix } from '../utils/entityUtils';
+import { resolveEntityPrefix, zoneRequestPrefix } from '../utils/entityUtils';
 import { isPlannedRoom, plannedModelLabel, roomOptionLabel } from '../utils/plannedRoom';
 import { shouldSkipDeviceZoneOverwrite } from '../utils/pendingZonePush';
 import { resolveCoverageOverlays } from '../utils/plannedPlacement';
@@ -360,9 +360,11 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
       entityNamePrefix: selectedRoom?.entityNamePrefix,
       mappingPrefix: deviceMapping?.esphomeNodeName,
       devicePrefix: selectedDevice?.entityNamePrefix,
+      mappingEntities: deviceMapping?.mappings,
     });
   }, [
     deviceMapping?.esphomeNodeName,
+    deviceMapping?.mappings,
     selectedDevice?.entityNamePrefix,
     selectedRoom?.entityMappings,
     selectedRoom?.entityNamePrefix,
@@ -620,14 +622,19 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
         return;
       }
 
-      const entityNamePrefix = resolveEntityPrefix({
-        entityMappings: selectedRoom.entityMappings,
-        entityNamePrefix: selectedRoom.entityNamePrefix,
-        mappingPrefix: deviceMapping?.esphomeNodeName,
-        devicePrefix: selectedDevice?.entityNamePrefix,
-      });
+      // A device with a stored mapping is read through its id; the prefix is optional.
+      const entityNamePrefix = zoneRequestPrefix(
+        resolveEntityPrefix({
+          entityMappings: selectedRoom.entityMappings,
+          entityNamePrefix: selectedRoom.entityNamePrefix,
+          mappingPrefix: deviceMapping?.esphomeNodeName,
+          devicePrefix: selectedDevice?.entityNamePrefix,
+          mappingEntities: deviceMapping?.mappings,
+        }),
+        Boolean(deviceMapping),
+      );
 
-      if (!entityNamePrefix) {
+      if (entityNamePrefix === null) {
         return;
       }
 
@@ -704,14 +711,19 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
         return;
       }
 
-      const entityNamePrefix = resolveEntityPrefix({
-        entityMappings: selectedRoom.entityMappings,
-        entityNamePrefix: selectedRoom.entityNamePrefix,
-        mappingPrefix: deviceMapping?.esphomeNodeName,
-        devicePrefix: selectedDevice?.entityNamePrefix,
-      });
+      // A device with a stored mapping is read through its id; the prefix is optional.
+      const entityNamePrefix = zoneRequestPrefix(
+        resolveEntityPrefix({
+          entityMappings: selectedRoom.entityMappings,
+          entityNamePrefix: selectedRoom.entityNamePrefix,
+          mappingPrefix: deviceMapping?.esphomeNodeName,
+          devicePrefix: selectedDevice?.entityNamePrefix,
+          mappingEntities: deviceMapping?.mappings,
+        }),
+        Boolean(deviceMapping),
+      );
 
-      if (!entityNamePrefix) {
+      if (entityNamePrefix === null) {
         setPolygonModeStatus({ supported: false, enabled: false, controllable: false });
         return;
       }
@@ -772,14 +784,19 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
         return;
       }
 
-      const entityNamePrefix = resolveEntityPrefix({
-        entityMappings: selectedRoom.entityMappings,
-        entityNamePrefix: selectedRoom.entityNamePrefix,
-        mappingPrefix: deviceMapping?.esphomeNodeName,
-        devicePrefix: selectedDevice?.entityNamePrefix,
-      });
+      // A device with a stored mapping is read through its id; the prefix is optional.
+      const entityNamePrefix = zoneRequestPrefix(
+        resolveEntityPrefix({
+          entityMappings: selectedRoom.entityMappings,
+          entityNamePrefix: selectedRoom.entityNamePrefix,
+          mappingPrefix: deviceMapping?.esphomeNodeName,
+          devicePrefix: selectedDevice?.entityNamePrefix,
+          mappingEntities: deviceMapping?.mappings,
+        }),
+        Boolean(deviceMapping),
+      );
 
-      if (!entityNamePrefix) {
+      if (entityNamePrefix === null) {
         setPolygonZones([]);
         return;
       }
@@ -817,6 +834,7 @@ export const LiveTrackingPage: React.FC<LiveTrackingPageProps> = ({
     selectedRoom?.entityMappings,
     devices,
     deviceHasValidMappings,
+    deviceMapping,
   ]);
 
   const handleAutoZoom = useCallback(() => {

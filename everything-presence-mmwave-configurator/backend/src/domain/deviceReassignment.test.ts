@@ -12,8 +12,13 @@ import type { DeviceMapping } from '../config/deviceMappingStorage';
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'device-reassignment-'));
 
 /* eslint-disable @typescript-eslint/no-var-requires */
-const { DeviceReassignmentService, defaultReassignmentStores, rebuildEntityReferences, sameEsphomeUniqueId } =
-  require('./deviceReassignment') as typeof import('./deviceReassignment');
+const {
+  DeviceReassignmentService,
+  backupDataFilesBeforeReassign,
+  defaultReassignmentStores,
+  rebuildEntityReferences,
+  sameEsphomeUniqueId,
+} = require('./deviceReassignment') as typeof import('./deviceReassignment');
 type ReassignmentStores = import('./deviceReassignment').ReassignmentStores;
 const { firmwareStorage } = require('../config/firmwareStorage') as typeof import('../config/firmwareStorage');
 const { deviceEntityService } = require('./deviceEntityService') as typeof import('./deviceEntityService');
@@ -93,15 +98,44 @@ const service = (
     esphomeIds?: string[] | null;
     services?: string[];
     stores?: ReassignmentStores;
+    /**
+     * 'rest' mimics RestReadTransport, whose service lookups always return [];
+     * 'websocket-failing' is a WebSocket transport whose service lookups both throw.
+     */
+    transport?: 'websocket' | 'rest' | 'websocket-failing';
   } = {}
 ) =>
   new DeviceReassignmentService({
-    readTransport: {
-      listDevicesDetailed: async () => ({ devices, complete: options.devicesComplete ?? true }),
-      listEntityRegistryDetailed: async () => ({ entries: entities, complete: options.entitiesComplete ?? true }),
-      getServicesForTarget: async () => [],
-      getServicesByDomain: async () => options.services ?? nodeServices(NODE),
-    },
+    readTransport:
+      options.transport === 'rest'
+        ? {
+            activeTransport: 'rest',
+            listDevicesDetailed: async () => ({ devices, complete: options.devicesComplete ?? true }),
+            listEntityRegistryDetailed: async () => ({ entries: entities, complete: options.entitiesComplete ?? true }),
+            getServicesForTarget: async () => [],
+            getServicesByDomain: async () => [],
+          }
+        : options.transport === 'websocket-failing'
+          ? {
+              activeTransport: 'websocket',
+              listDevicesDetailed: async () => ({ devices, complete: options.devicesComplete ?? true }),
+              listEntityRegistryDetailed: async () => ({
+                entries: entities,
+                complete: options.entitiesComplete ?? true,
+              }),
+              getServicesForTarget: async () => {
+                throw new Error('get_services_for_target failed');
+              },
+              getServicesByDomain: async () => {
+                throw new Error('get_services failed');
+              },
+            }
+          : {
+            listDevicesDetailed: async () => ({ devices, complete: options.devicesComplete ?? true }),
+            listEntityRegistryDetailed: async () => ({ entries: entities, complete: options.entitiesComplete ?? true }),
+            getServicesForTarget: async () => [],
+            getServicesByDomain: async () => options.services ?? nodeServices(NODE),
+          },
     stores: options.stores,
     esphomeEntries: {
       getEsphomeEntryIds: async () =>
@@ -227,9 +261,181 @@ test('services that do not resolve for the destination are cleared and flagged',
 
   const moved = deviceMappingStorage.getMapping(id.live);
   assert.equal(moved?.serviceMappings, undefined);
-  assert.equal(moved?.esphomeNodeName, undefined);
+  // The node name comes from the target's own ESPHome identifier, services or not.
+  assert.equal(moved?.esphomeNodeName, NODE);
   assert.equal(moved?.needsResync, true);
   assert.equal(moved?.mappings.presence, mapped.presence);
+});
+
+const firmwareServices = {
+  getBuildFlags: `esphome.${NODE}_get_build_flags`,
+  setUpdateManifest: `esphome.${NODE}_set_update_manifest`,
+};
+
+test('a REST move keeps the node name and entity mapping keys, clears every service and needs a re-sync', async () => {
+  const id = ids();
+  await seed(id.old, mapped, { serviceMappings: { ...firmwareServices }, serviceConfirmedByUser: true });
+
+  const results = await service([device(id.live)], liveEntities(id.live), { transport: 'rest' }).reconcile();
+
+  assert.equal(results[0]?.status, 'moved');
+  assert.equal(results[0]?.needsResync, true);
+  assert.deepEqual(results[0]?.clearedKeys, []);
+  const moved = deviceMappingStorage.getMapping(id.live);
+  // Node name from the target's own identifier; entity keys intact, so zones still read through the mapping.
+  assert.equal(moved?.esphomeNodeName, NODE);
+  assert.equal(moved?.mappings.presence, mapped.presence);
+  assert.equal(moved?.mappings.temperature, mapped.temperature);
+  assert.equal(deviceEntityService.getEntityId(id.live, 'presence'), mapped.presence);
+  // Service ownership cannot be proven without a lookup: nothing kept, confirmation reset.
+  assert.equal(moved?.serviceMappings, undefined);
+  assert.equal(moved?.serviceConfirmedByUser, false);
+  assert.equal(moved?.needsResync, true);
+});
+
+test('a REST move without stored services still needs a re-sync and resets confirmation', async () => {
+  const id = ids();
+  await seed(id.old, mapped, { serviceConfirmedByUser: true });
+
+  const results = await service([device(id.live)], liveEntities(id.live), { transport: 'rest' }).reconcile();
+
+  assert.equal(results[0]?.needsResync, true);
+  const moved = deviceMappingStorage.getMapping(id.live);
+  assert.equal(moved?.esphomeNodeName, NODE);
+  assert.equal(moved?.serviceConfirmedByUser, false);
+  assert.equal(moved?.needsResync, true);
+});
+
+test('a WebSocket move whose service lookups fail clears every service and needs a re-sync', async () => {
+  const id = ids();
+  await seed(id.old, mapped, { serviceMappings: { ...firmwareServices }, serviceConfirmedByUser: true });
+
+  const results = await service([device(id.live)], liveEntities(id.live), { transport: 'websocket-failing' }).reconcile();
+
+  assert.equal(results[0]?.status, 'moved');
+  assert.equal(results[0]?.needsResync, true);
+  const moved = deviceMappingStorage.getMapping(id.live);
+  assert.equal(moved?.esphomeNodeName, NODE);
+  assert.equal(moved?.mappings.presence, mapped.presence);
+  assert.equal(moved?.serviceMappings, undefined);
+  assert.equal(moved?.serviceConfirmedByUser, false);
+  assert.equal(moved?.needsResync, true);
+});
+
+test('a WebSocket move resolves the target services and keeps confirmation when they are unchanged', async () => {
+  const id = ids();
+  await seed(id.old, mapped, { serviceMappings: { ...firmwareServices }, serviceConfirmedByUser: true });
+
+  const results = await service([device(id.live)], liveEntities(id.live)).reconcile();
+
+  assert.equal(results[0]?.needsResync, false);
+  const moved = deviceMappingStorage.getMapping(id.live);
+  assert.equal(moved?.esphomeNodeName, NODE);
+  assert.deepEqual(moved?.serviceMappings, firmwareServices);
+  assert.equal(moved?.serviceConfirmedByUser, true);
+  assert.equal(moved?.needsResync, undefined);
+});
+
+test('over REST, services named after a different node than the target are still dropped', async () => {
+  const id = ids();
+  await seed(id.old, mapped, { serviceMappings: { getBuildFlags: `esphome.${NODE}_get_build_flags` } });
+  const other = device(id.other, { identifiers: [['esphome', 'other-node']] });
+
+  const result = await service([device(id.live), other], liveEntities(id.live), { transport: 'rest' }).reassign(
+    id.old,
+    id.other
+  );
+
+  const moved = deviceMappingStorage.getMapping(id.other);
+  assert.equal(moved?.esphomeNodeName, 'other-node');
+  assert.equal(moved?.serviceMappings, undefined);
+  assert.equal(result.needsResync, true);
+});
+
+test('over REST, a target without an ESPHome identifier keeps no services and needs a re-sync', async () => {
+  const id = ids();
+  await seed(id.old, mapped, {
+    serviceMappings: {
+      getBuildFlags: `esphome.${NODE}_get_build_flags`,
+      setUpdateManifest: `esphome.${NODE}_set_update_manifest`,
+    },
+    serviceConfirmedByUser: true,
+  });
+  // Eligible through its ESPHome config entry only: no ['esphome', node] identifier.
+  const configEntryOnly = device(id.live, { identifiers: [] });
+
+  const results = await service([configEntryOnly], liveEntities(id.live), { transport: 'rest' }).reconcile();
+
+  assert.equal(results[0]?.status, 'moved');
+  assert.equal(results[0]?.needsResync, true);
+  const moved = deviceMappingStorage.getMapping(id.live);
+  assert.equal(moved?.serviceMappings, undefined);
+  assert.equal(moved?.esphomeNodeName, undefined);
+  assert.equal(moved?.serviceConfirmedByUser, false);
+  assert.equal(moved?.needsResync, true);
+});
+
+test('rooms.json and zone-backups.json are copied before a move changes anything', async () => {
+  const id = ids();
+  await seed(id.old, mapped);
+  const dataDir = process.env.DATA_DIR as string;
+  const roomsBefore = fs.readFileSync(path.join(dataDir, 'rooms.json'), 'utf-8');
+  const backupsBefore = fs.readFileSync(path.join(dataDir, 'zone-backups.json'), 'utf-8');
+  const calls: string[] = [];
+  const stores: ReassignmentStores = {
+    ...defaultReassignmentStores,
+    saveMapping: (m) => {
+      calls.push('saveMapping');
+      return defaultReassignmentStores.saveMapping(m);
+    },
+    rekeyBackups: (a, b) => {
+      calls.push('rekeyBackups');
+      return defaultReassignmentStores.rekeyBackups(a, b);
+    },
+    backupDataFiles: () => {
+      calls.push('backupDataFiles');
+      return defaultReassignmentStores.backupDataFiles();
+    },
+  };
+
+  const result = await service([device(id.live)], liveEntities(id.live), { stores }).reassign(id.old, id.live);
+
+  assert.equal(calls[0], 'backupDataFiles', 'copies are taken before the first write');
+  assert.equal(result.dataFileBackups?.length, 2);
+  const roomsCopy = result.dataFileBackups?.find((name) => name.startsWith('rooms.json.pre-reassign-'));
+  const backupsCopy = result.dataFileBackups?.find((name) => name.startsWith('zone-backups.json.pre-reassign-'));
+  assert.ok(roomsCopy && backupsCopy);
+  // The copies hold the data as it was before the move.
+  assert.equal(fs.readFileSync(path.join(dataDir, roomsCopy), 'utf-8'), roomsBefore);
+  assert.equal(fs.readFileSync(path.join(dataDir, backupsCopy), 'utf-8'), backupsBefore);
+  assert.equal(zoneBackupStorage.getBackup(`backup-${id.old}`)?.deviceId, id.live);
+});
+
+test('a move does not start when the safety copy fails', async () => {
+  const id = ids();
+  await seed(id.old, mapped);
+  const stores: ReassignmentStores = {
+    ...defaultReassignmentStores,
+    backupDataFiles: () => {
+      throw new Error('disk full');
+    },
+  };
+
+  await assert.rejects(service([device(id.live)], liveEntities(id.live), { stores }).reassign(id.old, id.live), /disk full/);
+  assert.equal(deviceMappingStorage.getMapping(id.old)?.pendingReassignTo, undefined);
+  assert.equal(deviceMappingStorage.getMapping(id.live), null);
+  assert.equal(zoneBackupStorage.getBackup(`backup-${id.old}`)?.deviceId, id.old);
+});
+
+test('backupDataFilesBeforeReassign skips missing files and never overwrites an earlier copy', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'reassign-copy-'));
+  fs.writeFileSync(path.join(dir, 'rooms.json'), '[1]');
+  const at = new Date('2026-12-13T10:00:00.000Z');
+  const first = backupDataFilesBeforeReassign(dir, undefined, at);
+  const second = backupDataFilesBeforeReassign(dir, undefined, at);
+  assert.deepEqual(first, ['rooms.json.pre-reassign-2026-12-13T10-00-00-000Z']);
+  assert.deepEqual(second, ['rooms.json.pre-reassign-2026-12-13T10-00-00-000Z-1']);
+  assert.equal(fs.readFileSync(path.join(dir, second[0]), 'utf-8'), '[1]');
 });
 
 /** Real stores, except that `name` throws the first time it is called for `oldId`. */
