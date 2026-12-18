@@ -1,3 +1,6 @@
+## 2.2.9
+* Lite shown twice in Zone Configurator, with backups, firmware check and re-sync failing by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/469
+
 ## 2.2.8
 * Device list hangs after Home Assistant restart until add-on restarts by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/457
 * Imperial units missing from device height and dashboard snap controls by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/465
