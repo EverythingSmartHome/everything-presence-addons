@@ -44,6 +44,8 @@ export interface FirmwareRequirements {
  * A specific firmware variant (e.g., EPL with CO2 and BLE)
  */
 export interface FirmwareVariant {
+  releaseNotes?: string;
+  releaseUrl?: string;
   id: string;
   manifestUrl: string;
   requirements: FirmwareRequirements;
