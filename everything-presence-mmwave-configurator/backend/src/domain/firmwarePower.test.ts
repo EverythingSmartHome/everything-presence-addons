@@ -61,6 +61,19 @@ test('automatic updates and reinstall keep both profiles separate', async () => 
   assert.equal(svc.findMatchingFirmware(reduced, [{ ...index, firmwares: [index.firmwares[0]] }]), null);
 });
 
+test('matching variant notes override channel notes, including explicit silence for unaffected devices', async () => {
+  const svc = service();
+  const data = structuredClone(index);
+  const release = data.firmwares[0];
+  release.releaseNotes = 'channel fallback';
+  svc.fetchAllFirmwareIndexes = async () => [data];
+  for (const notes of [undefined, '', 'Breaking change']) {
+    release.variants[0].releaseNotes = notes;
+    const [update] = await svc.getAvailableUpdates(current, '1.2.17');
+    assert.equal(update.releaseNotes, notes ?? release.releaseNotes);
+  }
+});
+
 test('profile matching rejects contradictory metadata rather than choosing the first variant', () => {
   const wrong = variant({ ...current, wifi_power_profile: 'wifi11' });
   const mixed = { ...index, firmwares: [{ ...index.firmwares[0], variants: [wrong, variant(current)] }] };
@@ -105,4 +118,18 @@ test('preparation stores catalog requirements alongside the downloaded manifest 
   assert.equal(stored.version, prepared.version);
   assert.deepEqual(stored.variant, metadata);
   assert.equal(stored.variant.requirements.wifi_power_profile, 'wifi11');
+  assert.equal(prepared.releaseSummary, undefined);
+
+  const ota = { path: 'esp32/firmware.bin', summary: 'Breaking change', release_url: 'https://example.com/release' };
+  t.mock.method(svc, 'downloadBinary', async () => {});
+  t.mock.method(svc, 'fetchRemoteManifest', async () => ({
+    name: 'EP1', version: '1.3.0', builds: [{ chipFamily: 'ESP32', parts: [], ota }],
+  }));
+  const next = await svc.prepareFirmwareForDevice('ep1', 'https://example.com/manifest.json', metadata);
+  for (const entry of [next, stored]) {
+    assert.equal(entry.releaseSummary, ota.summary);
+    assert.equal(entry.releaseUrl, ota.release_url);
+  }
+  const local = JSON.parse(fs.readFileSync(stored.manifestPath, 'utf8'));
+  assert.deepEqual(local.builds[0].ota, { ...ota, path: 'firmware.bin' });
 });
