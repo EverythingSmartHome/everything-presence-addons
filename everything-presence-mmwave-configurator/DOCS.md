@@ -41,9 +41,11 @@ Saving a custom label in the Zone Editor also updates the Home Assistant display
 
 ### Options
 
-- **port:** This is the port used to reach the web interface.
+- **port:** This is the port used to reach the web interface. The **OPEN WEB UI** button works only with the default, `42069`, so if you change the port you also need to turn on **direct_access**.
 
 - **firmware_lan_port:** This is the port used for device OTA updates.
+
+- **direct_access:** Off by default, so the web interface can only be opened from Home Assistant, for example with the **OPEN WEB UI** button. Turn it on to also open it at `http://<home-assistant-address>:<port>`. That address has no login, so anyone on your network can use the app. This option doesn't affect **firmware_lan_port**.
 
 ## Next Steps
 

@@ -16,6 +16,7 @@ const { serverLogBuffer } = require('../logger') as typeof import('../logger');
 
 const config = {
   port: 0,
+  directAccess: true,
   ha: { mode: 'standalone' as const, baseUrl: 'http://127.0.0.1:1/api', token: 'route-test-token-value' },
   frontendDist: process.env.FRONTEND_DIST,
   firmware: { lanPort: 0, cacheDir: process.env.DATA_DIR, maxVersionsPerDevice: 1 },

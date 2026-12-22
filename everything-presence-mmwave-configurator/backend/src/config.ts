@@ -22,6 +22,8 @@ export interface FirmwareConfig {
 
 export interface AppConfig {
   port: number;
+  /** Accept connections on the main port that don't come through Home Assistant ingress. */
+  directAccess: boolean;
   ha: HaConfig;
   frontendDist: string | null;
   firmware: FirmwareConfig;
@@ -116,6 +118,7 @@ export const loadConfig = (): AppConfig => {
 
   return {
     port: parsePort(process.env.PORT),
+    directAccess: ha.mode !== 'supervisor' || process.env.DIRECT_ACCESS === 'true',
     ha,
     frontendDist: process.env.FRONTEND_DIST
       ? path.resolve(process.env.FRONTEND_DIST)

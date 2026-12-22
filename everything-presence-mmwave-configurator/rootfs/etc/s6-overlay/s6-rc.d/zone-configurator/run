@@ -16,10 +16,15 @@ if [ -n "${FIRMWARE_LAN_PORT_CONFIG}" ] && [ "${FIRMWARE_LAN_PORT_CONFIG}" != "n
 else
   export FIRMWARE_LAN_PORT="${FIRMWARE_LAN_PORT:-38080}"
 fi
+DIRECT_ACCESS="$(bashio::config 'direct_access' 'false')"
+export DIRECT_ACCESS
 
 bashio::log.info "Starting Zone Configurator backend on port ${PORT}"
 if [ "${PORT}" != "42069" ]; then
   bashio::log.warning "Ingress is configured for port 42069. Changing the app port may disable ingress access."
+  if [ "${DIRECT_ACCESS}" != "true" ]; then
+    bashio::log.warning "Turn on direct_access to reach the web interface on port ${PORT}."
+  fi
 fi
 bashio::log.info "LAN Firmware Server will start on port ${FIRMWARE_LAN_PORT}"
 

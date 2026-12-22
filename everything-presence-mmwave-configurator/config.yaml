@@ -17,7 +17,7 @@ ports:
   42069/tcp: null
   38080/tcp: 38080
 ports_description:
-  42069/tcp: Optional direct access (ingress preferred, configurable in app settings)
+  42069/tcp: Optional direct access (ingress preferred, requires direct_access in app settings)
   38080/tcp: LAN firmware server for device OTA updates (configurable in app settings)
 homeassistant_api: true
 auth_api: true
@@ -37,6 +37,8 @@ map:
 options:
   port: 42069
   firmware_lan_port: 38080
+  direct_access: false
 schema:
   port: port
   firmware_lan_port: port
+  direct_access: bool

@@ -10,6 +10,7 @@ import { DeviceProfileLoader } from './domain/deviceProfiles';
 import { createLiveWebSocketServer, LIVE_WS_PATH } from './routes/liveWs';
 import { createDeviceLogsWebSocketServer, DEVICE_LOGS_WS_PATH } from './routes/deviceLogsWs';
 import { attachWebSocketRoutes } from './routes/wsUpgrade';
+import { allowOnlyIngress } from './ingressGuard';
 import { DeviceHostResolver } from './domain/deviceHostResolver';
 import { EsphomeConfigEntryLookup } from './domain/esphomeOwnership';
 import { EsphomeApiClient } from './esphome/apiClient';
@@ -100,6 +101,10 @@ const start = async () => {
 
     // 5. Create HTTP server
     const httpServer = http.createServer(app);
+    if (!config.directAccess) {
+      allowOnlyIngress(httpServer);
+      logger.info('Accepting connections through Home Assistant ingress only (direct_access is off)');
+    }
 
     // 6. Attach WebSocket servers (frontend connections), routed by path
     const hostResolver = new DeviceHostResolver({
