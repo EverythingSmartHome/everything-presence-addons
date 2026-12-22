@@ -541,6 +541,8 @@ export interface FirmwareSettingsResponse {
 }
 
 export interface CachedFirmwareEntry {
+  releaseSummary?: string;
+  releaseUrl?: string;
   deviceId: string;
   token: string;
   version: string;
@@ -690,6 +692,8 @@ export interface FirmwareRequirements {
 }
 
 export interface FirmwareVariant {
+  releaseNotes?: string;
+  releaseUrl?: string;
   id: string;
   manifestUrl: string;
   requirements: FirmwareRequirements;

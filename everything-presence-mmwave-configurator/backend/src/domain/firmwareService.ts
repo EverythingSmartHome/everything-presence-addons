@@ -33,6 +33,8 @@ export interface ESPHomeManifest {
     ota?: {
       path: string;
       md5?: string;
+      summary?: string;
+      release_url?: string;
     };
     parts: Array<{
       path: string;
@@ -322,7 +324,13 @@ export class FirmwareService {
       fs.writeFileSync(manifestPath, JSON.stringify(rewrittenManifest, null, 2));
 
       // 6. Save cache entry
+      // ESPHome puts release metadata in the OTA block. Keep supporting legacy manifests.
+      const ota = manifest.builds.find(build => build.ota?.summary)?.ota;
+      const releaseSummary = ota?.summary ?? manifest.releaseSummary;
+      const releaseUrl = ota?.release_url ?? manifest.releaseUrl;
       const entry: CachedFirmwareEntry = {
+        releaseSummary,
+        releaseUrl,
         deviceId,
         token,
         version: manifest.version,
@@ -353,8 +361,8 @@ export class FirmwareService {
         token,
         version: manifest.version,
         localManifestUrl,
-        releaseSummary: manifest.releaseSummary,
-        releaseUrl: manifest.releaseUrl,
+        releaseSummary,
+        releaseUrl,
       };
     } catch (error) {
       // Clean up on failure
@@ -967,7 +975,7 @@ export class FirmwareService {
           currentVersion,
           newVersion: firmware.version,
           channel: firmware.channel,
-          releaseNotes: firmware.releaseNotes,
+          releaseNotes: variant.releaseNotes ?? firmware.releaseNotes,
           variant,
           migration,
         });

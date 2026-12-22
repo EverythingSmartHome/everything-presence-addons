@@ -11,6 +11,8 @@ const CACHE_INDEX_FILE = path.join(FIRMWARE_CACHE_DIR, 'cache-index.json');
 const SETTINGS_FILE = path.join(FIRMWARE_CACHE_DIR, 'firmware-settings.json');
 
 export interface CachedFirmwareEntry {
+  releaseSummary?: string;
+  releaseUrl?: string;
   deviceId: string;
   token: string;
   version: string;
