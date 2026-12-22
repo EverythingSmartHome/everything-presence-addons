@@ -36,6 +36,8 @@ export interface DeviceMappingDiagnosis {
   profileId: string;
   deviceFound: boolean | null;
   missingRequiredKeys: string[];
+  /** Polygon zone slots the device supports but that have no entity mapped. */
+  missingPolygonKeys?: string[];
   summary: Record<MappedEntityStatus, number>;
   entities: MappedEntityDiagnosis[];
   /** The single device that owns this vanished device's entities, if any. */

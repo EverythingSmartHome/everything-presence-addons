@@ -144,6 +144,7 @@ export const TroubleshootingCard: React.FC = () => {
     (d) =>
       d.entities.some((e) => e.status !== 'ok') ||
       d.missingRequiredKeys.length > 0 ||
+      (d.missingPolygonKeys?.length ?? 0) > 0 ||
       d.deviceFound === false ||
       Boolean(d.reassignment) ||
       Boolean(d.needsResync),
@@ -346,6 +347,13 @@ export const TroubleshootingCard: React.FC = () => {
                 )}
                 {device.missingRequiredKeys.length > 0 && (
                   <div className="text-xs text-amber-200">Required but unmapped: {device.missingRequiredKeys.join(', ')}</div>
+                )}
+                {(device.missingPolygonKeys?.length ?? 0) > 0 && (
+                  <div className="text-xs text-amber-200">
+                    Polygon zone slots not mapped: {device.missingPolygonKeys?.join(', ')}. The entity may have been
+                    renamed or removed from the device in Home Assistant. Re-sync the device's entities and pick the
+                    entity for each slot manually if it isn't matched automatically.
+                  </div>
                 )}
                 <ul className="mt-1 space-y-0.5 text-xs text-slate-300">
                   {device.entities

@@ -8,6 +8,7 @@ import { logger } from '../logger';
 import { telemetry } from '../logger/telemetry';
 import { normalizeMappingKeys } from './mappingUtils';
 import { isPolygonOnlyDevice } from './firmwareVersionUtils';
+import { getUnmappedPolygonSlotKeys, type PolygonSlotDefinition } from './polygonSlots';
 import {
   deriveEntityPrefixFromRegistryEntries,
   extractEsphomeNodeName,
@@ -82,6 +83,38 @@ export interface EntityMatchResult {
   matchConfidence: MatchConfidence;
   isOptional: boolean;              // Whether this entity is optional
   candidates: string[];             // Other possible matches for manual selection
+  /**
+   * Set on polygon zone slots the device supports that couldn't be matched to an
+   * entity (renamed, or removed from the device in Home Assistant). Such slots
+   * are reported as not optional; see markUnmatchedPolygonSlots.
+   */
+  polygonSlotUnmatched?: boolean;
+}
+
+/**
+ * Flag polygon zone slots that the device supports but that couldn't be matched.
+ * They are `required: false` in the profile, so without this they would be
+ * hidden among optional entities even though zones drawn in them can't be saved.
+ * Matching itself is not changed; only isOptional and polygonSlotUnmatched are set.
+ */
+export function markUnmatchedPolygonSlots(
+  results: EntityMatchResult[],
+  profileEntities: Record<string, PolygonSlotDefinition>,
+  options: { polygonOnly?: boolean } = {}
+): string[] {
+  const matchedKeys = new Set(
+    results.filter((r) => r.matchedEntityId !== null).map((r) => r.templateKey)
+  );
+  const unmatched = new Set(
+    getUnmappedPolygonSlotKeys(profileEntities, (key) => matchedKeys.has(key), options)
+  );
+  for (const result of results) {
+    if (unmatched.has(result.templateKey) && result.matchedEntityId === null) {
+      result.isOptional = false;
+      result.polygonSlotUnmatched = true;
+    }
+  }
+  return [...unmatched];
 }
 
 /**
@@ -352,6 +385,7 @@ export class EntityDiscoveryService {
         results,
         suggestedMappings
       );
+      markUnmatchedPolygonSlots(results, profileEntitiesForDiscovery, { polygonOnly: polygonOnlyEpl });
     } else {
       // Fallback to legacy entityMap
       logger.info({ deviceId, profileId }, 'Using legacy entityMap for discovery');

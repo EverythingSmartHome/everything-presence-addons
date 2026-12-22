@@ -34,6 +34,8 @@ export interface DeviceMappingDiagnosis {
   lastUpdated: string;
   firmwareVersion?: string;
   missingRequiredKeys: string[];
+  /** Polygon zone slots the device supports but that have no entity mapped. */
+  missingPolygonKeys: string[];
   summary: Record<MappedEntityStatus, number>;
   entities: MappedEntityDiagnosis[];
   /** For a mapping left on a vanished device record: the single device that owns its entities. */
@@ -63,6 +65,7 @@ export interface MappingDiagnosticsInput {
   states?: EntityState[] | null;
   devices?: DeviceRegistryEntry[] | null;
   getMissingRequired?: (deviceId: string) => string[];
+  getMissingPolygonSlots?: (deviceId: string) => string[];
   /** Reassignment analysis keyed by mapped device id (orphans only). */
   reassignments?: Map<string, MappingReassignmentInfo> | null;
 }
@@ -157,6 +160,13 @@ export const diagnoseMappings = (input: MappingDiagnosticsInput): MappingDiagnos
       missingRequiredKeys = [];
     }
 
+    let missingPolygonKeys: string[] = [];
+    try {
+      missingPolygonKeys = input.getMissingPolygonSlots?.(mapping.deviceId) ?? [];
+    } catch {
+      missingPolygonKeys = [];
+    }
+
     const device = deviceById.get(mapping.deviceId);
     const reassignment = input.reassignments?.get(mapping.deviceId);
     return {
@@ -172,6 +182,7 @@ export const diagnoseMappings = (input: MappingDiagnosticsInput): MappingDiagnos
       lastUpdated: mapping.lastUpdated,
       ...(mapping.firmwareVersion ? { firmwareVersion: mapping.firmwareVersion } : {}),
       missingRequiredKeys,
+      missingPolygonKeys,
       summary,
       entities,
     };
@@ -182,6 +193,7 @@ export const diagnoseMappings = (input: MappingDiagnosticsInput): MappingDiagnos
       total +
       (d.entities.length - d.summary.ok) +
       d.missingRequiredKeys.length +
+      d.missingPolygonKeys.length +
       (d.deviceFound === false || d.reassignment ? 1 : 0),
     0,
   );

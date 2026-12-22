@@ -2,6 +2,8 @@ import { deviceMappingStorage, DeviceMapping } from '../config/deviceMappingStor
 import { DeviceProfileLoader, DeviceProfile, EntityDefinition, EntityCategory, ServiceDefinition } from './deviceProfiles';
 import { ZoneEntitySet, TargetEntitySet } from './types';
 import { logger } from '../logger';
+import { getUnmappedPolygonSlotKeys } from './polygonSlots';
+import { isPolygonOnlyDevice } from './firmwareVersionUtils';
 
 // Re-export EntityDefinition for consumers
 export type { EntityDefinition };
@@ -658,9 +660,22 @@ class DeviceEntityServiceImpl {
   }
 
   /**
-   * Get list of entity keys that are missing mappings.
+   * Get list of entity keys that are missing mappings: required entities plus
+   * polygon zone slots the device supports but that have no entity mapped.
+   * Returns ['ALL'] when the device has no mapping at all.
    */
   getMissingEntities(deviceId: string): string[] {
+    const mapping = deviceMappingStorage.getMapping(deviceId);
+    if (!mapping) return ['ALL'];
+
+    return [...this.getMissingRequiredEntities(deviceId), ...this.getMissingPolygonSlots(deviceId)];
+  }
+
+  /**
+   * Get keys of profile entities marked `required: true` that have no mapping.
+   * Returns ['ALL'] when the device has no mapping at all.
+   */
+  getMissingRequiredEntities(deviceId: string): string[] {
     const mapping = deviceMappingStorage.getMapping(deviceId);
     if (!mapping) return ['ALL'];
 
@@ -679,6 +694,29 @@ class DeviceEntityServiceImpl {
     }
 
     return missing;
+  }
+
+  /**
+   * Get polygon zone slot keys (polygonZoneN / polygonExclusionN / polygonEntryN)
+   * the device supports but that have no entity mapped. See getUnmappedPolygonSlotKeys.
+   */
+  getMissingPolygonSlots(deviceId: string): string[] {
+    const mapping = deviceMappingStorage.getMapping(deviceId);
+    if (!mapping) return [];
+
+    const profile = this.getProfile(mapping.profileId);
+    if (!profile?.entities) return [];
+
+    return getUnmappedPolygonSlotKeys(
+      profile.entities as Record<string, EntityDefinition>,
+      (key) => Boolean(mapping.mappings[key]),
+      {
+        polygonOnly: isPolygonOnlyDevice({
+          profileId: mapping.profileId,
+          firmwareVersion: mapping.firmwareVersion,
+        }),
+      },
+    );
   }
 
   /**

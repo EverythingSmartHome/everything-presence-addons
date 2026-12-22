@@ -27,6 +27,12 @@ interface EntityDiscoveryProps {
 
 type DiscoveryStatus = 'loading' | 'success' | 'partial' | 'error';
 
+const unmatchedPolygonSlotMessage = (slots: string[]): string =>
+  `These polygon slots couldn't be matched to an entity: ${slots.join(', ')}. ` +
+  'The entity may have been renamed, or removed from this device in Home Assistant. ' +
+  'Pick the right entity for each slot here, or check the device page in Home Assistant and re-sync. ' +
+  "Zones drawn in these slots can't be saved until they're mapped.";
+
 export const EntityDiscovery: React.FC<EntityDiscoveryProps> = ({
   deviceId,
   profileId,
@@ -483,6 +489,14 @@ export const EntityDiscovery: React.FC<EntityDiscoveryProps> = ({
           {needsReview && (
             <span className="text-xs text-orange-300 ml-2">Review</span>
           )}
+          {result.polygonSlotUnmatched && !isOverridden && (
+            <span
+              className="text-xs text-red-300 ml-2"
+              title={unmatchedPolygonSlotMessage([getTemplateKeyLabel(result.templateKey)])}
+            >
+              Couldn't be matched
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-2 ml-2">
@@ -588,6 +602,13 @@ export const EntityDiscovery: React.FC<EntityDiscoveryProps> = ({
       </div>
     );
   };
+
+  // Polygon slots the device supports that discovery couldn't match and the user hasn't picked yet.
+  const unmatchedPolygonSlotLabels = discoveryResult
+    ? discoveryResult.results
+        .filter((r) => r.polygonSlotUnmatched && !manualOverrides[r.templateKey])
+        .map((r) => getTemplateKeyLabel(r.templateKey))
+    : [];
 
   const canContinue = status === 'success' || status === 'partial';
   const totalMatched = discoveryResult
@@ -713,6 +734,11 @@ export const EntityDiscovery: React.FC<EntityDiscoveryProps> = ({
                 )}
                 {discoveryResult.results.filter((r) => !r.matchedEntityId && !r.isOptional).length > 0 && (
                   <p>Unmatched required: {discoveryResult.results.filter((r) => !r.matchedEntityId && !r.isOptional).length}</p>
+                )}
+                {unmatchedPolygonSlotLabels.length > 0 && (
+                  <p className="mt-1 text-red-300" title={unmatchedPolygonSlotMessage(unmatchedPolygonSlotLabels)}>
+                    {unmatchedPolygonSlotMessage(unmatchedPolygonSlotLabels)}
+                  </p>
                 )}
               </div>
             )}

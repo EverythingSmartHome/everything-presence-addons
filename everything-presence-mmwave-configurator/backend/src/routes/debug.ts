@@ -50,7 +50,10 @@ export const createDebugRouter = (deps: DebugRouterDependencies): Router => {
   const appVersion = readAppVersion();
   const { session, readTransport, profileLoader, config } = deps;
   const getMissingRequired = profileLoader
-    ? (deviceId: string) => deviceEntityService.getMissingEntities(deviceId)
+    ? (deviceId: string) => deviceEntityService.getMissingRequiredEntities(deviceId)
+    : undefined;
+  const getMissingPolygonSlots = profileLoader
+    ? (deviceId: string) => deviceEntityService.getMissingPolygonSlots(deviceId)
     : undefined;
   const getReassignments = deps.reassignment
     ? () => (deps.reassignment as NonNullable<typeof deps.reassignment>).diagnosticsInfo()
@@ -63,6 +66,7 @@ export const createDebugRouter = (deps: DebugRouterDependencies): Router => {
     readTransport,
     listMappings: () => deviceMappingStorage.listMappings(),
     getMissingRequired,
+    getMissingPolygonSlots,
     getReassignments,
     listRooms: () => storage.listRooms(),
     getSettings: () => storage.getSettings(),
@@ -95,7 +99,13 @@ export const createDebugRouter = (deps: DebugRouterDependencies): Router => {
     try {
       const errors: BundleError[] = [];
       const diagnostics = await collectMappingDiagnostics(
-        { readTransport, listMappings: () => deviceMappingStorage.listMappings(), getMissingRequired, getReassignments },
+        {
+          readTransport,
+          listMappings: () => deviceMappingStorage.listMappings(),
+          getMissingRequired,
+          getMissingPolygonSlots,
+          getReassignments,
+        },
         errors,
       );
       const redactor = createRedactor({

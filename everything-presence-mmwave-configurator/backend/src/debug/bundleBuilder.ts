@@ -16,6 +16,7 @@ export interface DebugBundleSources {
   readTransport?: Pick<IHaReadTransport, 'listEntityRegistry' | 'getAllStates' | 'listDevices' | 'isConnected'>;
   listMappings: () => DeviceMapping[];
   getMissingRequired?: (deviceId: string) => string[];
+  getMissingPolygonSlots?: (deviceId: string) => string[];
   /** Reassignment analysis for mappings left on vanished device records; failures are recorded in errors[]. */
   getReassignments?: () => Promise<Map<string, MappingReassignmentInfo> | null>;
   listRooms: () => RoomConfig[];
@@ -48,7 +49,10 @@ const errorMessage = (error: unknown): string =>
  * so a failing registry or state call degrades the result instead of failing.
  */
 export const collectMappingDiagnostics = async (
-  sources: Pick<DebugBundleSources, 'readTransport' | 'listMappings' | 'getMissingRequired' | 'getReassignments'>,
+  sources: Pick<
+    DebugBundleSources,
+    'readTransport' | 'listMappings' | 'getMissingRequired' | 'getMissingPolygonSlots' | 'getReassignments'
+  >,
   errors: BundleError[],
 ): Promise<MappingDiagnosticsResult & { registryAvailable: boolean }> => {
   let reassignments: Map<string, MappingReassignmentInfo> | null = null;
@@ -86,6 +90,7 @@ export const collectMappingDiagnostics = async (
     states,
     devices,
     getMissingRequired: sources.getMissingRequired,
+    getMissingPolygonSlots: sources.getMissingPolygonSlots,
     reassignments,
   });
 
