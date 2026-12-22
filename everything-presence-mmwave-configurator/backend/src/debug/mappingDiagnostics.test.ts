@@ -84,6 +84,32 @@ test('classifies ok, renamed, missing, wrong device, disabled and unavailable en
   assert.equal(result.problemCount, 6 + 1 + 1);
 });
 
+test('unmapped polygon slots are reported separately and counted as problems', () => {
+  const result = diagnoseMappings({
+    mappings: [{ ...mapping, mappings: { presenceEntity: 'binary_sensor.lounge_occupancy', polygonZone4: 'text.lounge_polygon_zone_4' } }],
+    registry: [reg('binary_sensor.lounge_occupancy'), reg('text.lounge_polygon_zone_4')],
+    devices: [{ id: 'dev1' } as never],
+    getMissingRequired: () => [],
+    getMissingPolygonSlots: () => ['polygonZone1', 'polygonZone2', 'polygonZone3', 'polygonExclusion1'],
+  });
+  const device = result.devices[0];
+  assert.deepEqual(device.missingRequiredKeys, [], 'required keys stay required-only');
+  assert.deepEqual(device.missingPolygonKeys, ['polygonZone1', 'polygonZone2', 'polygonZone3', 'polygonExclusion1']);
+  assert.equal(result.problemCount, 4);
+});
+
+test('a failing polygon slot lookup degrades to an empty list', () => {
+  const result = diagnoseMappings({
+    mappings: [{ ...mapping, mappings: { presenceEntity: 'binary_sensor.lounge_occupancy' } }],
+    registry: [reg('binary_sensor.lounge_occupancy')],
+    getMissingPolygonSlots: () => {
+      throw new Error('boom');
+    },
+  });
+  assert.deepEqual(result.devices[0].missingPolygonKeys, []);
+  assert.equal(result.problemCount, 0);
+});
+
 test('without states, availability is not assessed', () => {
   const result = diagnoseMappings({
     mappings: [{ ...mapping, mappings: { presenceEntity: 'binary_sensor.lounge_occupancy' } }],

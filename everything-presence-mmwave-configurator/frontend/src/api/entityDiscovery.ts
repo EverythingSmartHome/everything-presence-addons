@@ -30,6 +30,8 @@ export interface EntityMatchResult {
   matchConfidence: MatchConfidence;
   isOptional: boolean;
   candidates: string[];
+  /** A polygon zone slot the device supports that couldn't be matched to an entity. */
+  polygonSlotUnmatched?: boolean;
 }
 
 /**

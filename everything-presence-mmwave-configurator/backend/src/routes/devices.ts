@@ -643,43 +643,36 @@ export const createDevicesRouter = (deps: DevicesRouterDependencies): Router => 
       let polygonZonesAvailable = false;
       let entryZonesAvailable = false;
 
-      // Check polygon zone 1 entity existence - try device mapping first
-      let polygonZone1Entity: string | null = null;
-      if (hasDeviceMapping) {
-        polygonZone1Entity = deviceEntityService.getPolygonZoneEntity(deviceId, 'polygon', 1);
-      }
-      if (!polygonZone1Entity && zoneMap.polygonZoneEntities?.zone1) {
-        polygonZone1Entity = EntityResolver.resolvePolygonZoneEntity(
-          entityMappings,
-          undefined,
-          'polygonZoneEntities',
-          'zone1',
-          zoneMap.polygonZoneEntities.zone1
-        );
-      }
-      if (polygonZone1Entity) {
-        const polygonEntry = entityRegistry.find((e) => e.entity_id === polygonZone1Entity);
-        polygonZonesAvailable = !!polygonEntry;
-      }
+      // A polygon family is available when any of its slots resolves to an entity that
+      // exists in the registry. Checking only slot 1 hid polygon support whenever that
+      // one slot couldn't be matched (renamed or removed) while the others were fine.
+      const anyPolygonSlotInRegistry = (
+        type: 'polygon' | 'polygonEntry',
+        groupKey: 'polygonZoneEntities' | 'polygonEntryEntities',
+        keyPrefix: 'zone' | 'entry',
+        count: number
+      ): boolean => {
+        for (let index = 1; index <= count; index++) {
+          const key = `${keyPrefix}${index}`;
+          let entityId: string | null = null;
+          if (hasDeviceMapping) {
+            entityId = deviceEntityService.getPolygonZoneEntity(deviceId, type, index);
+          }
+          const template = zoneMap[groupKey]?.[key];
+          if (!entityId && template) {
+            entityId = EntityResolver.resolvePolygonZoneEntity(entityMappings, undefined, groupKey, key, template);
+          }
+          if (entityId && registryById.has(entityId)) {
+            return true;
+          }
+        }
+        return false;
+      };
+
+      polygonZonesAvailable = anyPolygonSlotInRegistry('polygon', 'polygonZoneEntities', 'zone', 4);
 
       if (polygonOnlyEpl) {
-        let polygonEntry1Entity: string | null = null;
-        if (hasDeviceMapping) {
-          polygonEntry1Entity = deviceEntityService.getPolygonZoneEntity(deviceId, 'polygonEntry', 1);
-        }
-        if (!polygonEntry1Entity && zoneMap.polygonEntryEntities?.entry1) {
-          polygonEntry1Entity = EntityResolver.resolvePolygonZoneEntity(
-            entityMappings,
-            undefined,
-            'polygonEntryEntities',
-            'entry1',
-            zoneMap.polygonEntryEntities.entry1
-          );
-        }
-        if (polygonEntry1Entity) {
-          const entryEntry = entityRegistry.find((e) => e.entity_id === polygonEntry1Entity);
-          entryZonesAvailable = !!entryEntry;
-        }
+        entryZonesAvailable = anyPolygonSlotInRegistry('polygonEntry', 'polygonEntryEntities', 'entry', 2);
       } else {
         // Check entry zone 1 entity existence - try device mapping first
         let entryZone1BeginX: string | null = null;
