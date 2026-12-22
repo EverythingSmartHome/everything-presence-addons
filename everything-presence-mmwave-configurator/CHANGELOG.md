@@ -1,3 +1,14 @@
+## 2.2.10
+The Zone Configurator add-on now accepts connections through Home Assistant ingress only by default, preventing unauthenticated access from your local network.
+
+**Upgrading:** If you previously opened the add-on directly using its network address, enable `direct_access` in the add-on configuration and restart it to restore that behaviour. Direct access has no login, so only enable it on a trusted network.
+
+If you use a custom port, either enable `direct_access` or restore port `42069` to use ingress.
+
+Standalone Docker installations and device firmware downloads are unaffected.
+
+* Accept only ingress connections unless direct_access is on by @tomwilkie in https://github.com/EverythingSmartHome/everything-presence-addons/pull/474
+
 ## 2.2.9
 * Lite shown twice in Zone Configurator, with backups, firmware check and re-sync failing by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/469
 
