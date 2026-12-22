@@ -573,6 +573,42 @@ const LockBadge: React.FC<{
   </g>
 );
 
+function RadarFan({ points, screenPx }: { points: Point[]; screenPx: number }) {
+  // The device precedes an odd number of arc samples, including both edges.
+  const origin = points[0];
+  const centre = points[points.length / 2];
+  const dx = origin.x - centre.x;
+  const dy = origin.y - centre.y;
+  const distance = Math.hypot(dx, dy);
+  const fraction = distance > 0 ? Math.min(1, (12 * screenPx) / distance) : 0;
+  const pathData = points.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ') + ' Z';
+
+  return (
+    <>
+      <path
+        d={pathData}
+        fill="#22c55e22"
+        stroke="#22c55e"
+        strokeWidth={1.5}
+        vectorEffect="non-scaling-stroke"
+        style={{ pointerEvents: 'none' }}
+      />
+      {fraction > 0 && (
+        <line
+          x1={centre.x}
+          y1={centre.y}
+          x2={centre.x + dx * fraction}
+          y2={centre.y + dy * fraction}
+          stroke="#22c55e"
+          strokeWidth={3}
+          vectorEffect="non-scaling-stroke"
+          style={{ pointerEvents: 'none' }}
+        />
+      )}
+    </>
+  );
+}
+
 export const RoomCanvas: React.FC<RoomCanvasProps> = ({
   points,
   onChange,
@@ -2123,7 +2159,6 @@ export const RoomCanvas: React.FC<RoomCanvasProps> = ({
 
             // Convert to canvas coordinates
             const radarPath = radarPoints.map(toCanvasCoord);
-            const pathData = radarPath.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ') + ' Z';
 
             // Screen-sized marker: constant on screen at every zoom level.
             const iconSize = markerPx * screenPx;
@@ -2142,16 +2177,7 @@ export const RoomCanvas: React.FC<RoomCanvasProps> = ({
                   />
                 )}
                 {/* Radar coverage overlay - visible but non-blocking with pointerEvents: 'none' */}
-                {showRadar && (
-                  <path
-                    d={pathData}
-                    fill="#22c55e22"
-                    stroke="#22c55e"
-                    strokeWidth={1.5}
-                    vectorEffect="non-scaling-stroke"
-                    style={{ pointerEvents: 'none' }}
-                  />
-                )}
+                {showRadar && <RadarFan points={radarPath} screenPx={screenPx} />}
 
                 {/* Device marker is independent from coverage. */}
                 {showDevice && (deviceMarkerStyle === 'node' ? (
@@ -2304,7 +2330,6 @@ export const RoomCanvas: React.FC<RoomCanvasProps> = ({
             }
 
             const radarPath = radarPoints.map(toCanvasCoord);
-            const pathData = radarPath.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ') + ' Z';
 
             // Screen-sized marker: constant on screen at every zoom level.
             const iconSize = markerPx * screenPx;
@@ -2322,16 +2347,7 @@ export const RoomCanvas: React.FC<RoomCanvasProps> = ({
                     style={{ pointerEvents: 'none' }}
                   />
                 )}
-                {showRadar && (
-                  <path
-                    d={pathData}
-                    fill="#22c55e22"
-                    stroke="#22c55e"
-                    strokeWidth={1.5}
-                    vectorEffect="non-scaling-stroke"
-                    style={{ pointerEvents: 'none' }}
-                  />
-                )}
+                {showRadar && <RadarFan points={radarPath} screenPx={screenPx} />}
 
                 {showDevice && <g opacity={markerOpacity} style={{ pointerEvents: 'none' }}>
                 {deviceMarkerStyle === 'node' ? (
