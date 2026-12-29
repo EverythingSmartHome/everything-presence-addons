@@ -1,3 +1,12 @@
+## 2.2.11
+Furniture and door sizes in the Room Designer now follow your metric/imperial setting: furniture in metres or feet, door widths in millimetres or inches.
+
+Also in this release: unmapped polygon zone slots are now reported in re-sync and diagnostics, and the radar coverage fan has a centre tick to make alignment easier.
+
+* Report unmapped polygon zone slots in re-sync and diagnostics by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/477
+* Add a centre tick to the radar coverage fan for easier alignment by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/478
+* Show furniture and door sizes in the selected units in the Room Designer by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/481
+
 ## 2.2.10
 The Zone Configurator add-on now accepts connections through Home Assistant ingress only by default, preventing unauthenticated access from your local network.
 
