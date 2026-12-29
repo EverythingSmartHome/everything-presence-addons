@@ -1,6 +1,14 @@
 import React from 'react';
 import { Door } from '../api/types';
 import { DoorStyleIcon } from './DoorStyleIcon';
+import { DraftNumberInput } from './DraftNumberInput';
+import {
+  doorWidthDisplayValue,
+  doorWidthHint,
+  doorWidthInputMm,
+  doorWidthLimits,
+  doorWidthUnit,
+} from '../utils/displayMeasurements';
 
 interface DoorEditorProps {
   door: Door;
@@ -16,6 +24,8 @@ interface DoorEditorProps {
     tooWide: boolean;
     overlapWith?: string[];
   } | null;
+  /** Display units; the width is stored in millimetres either way. */
+  units: 'metric' | 'imperial';
 }
 
 export const DoorEditor: React.FC<DoorEditorProps> = ({
@@ -26,6 +36,7 @@ export const DoorEditor: React.FC<DoorEditorProps> = ({
   onToggleLock,
   maxSegmentIndex,
   validation,
+  units,
 }) => {
   const isLocked = !!door.locked;
   const handleChange = (updates: Partial<Door>) => {
@@ -34,6 +45,8 @@ export const DoorEditor: React.FC<DoorEditorProps> = ({
 
   const hasWarnings = validation && (validation.overlaps || validation.nearCorner || validation.tooWide);
   const style = door.style ?? 'single';
+  const wideOpening = style === 'sliding' || style === 'double';
+  const widthLimits = doorWidthLimits(wideOpening, units);
   const styleOptions: Array<{ value: Door['style']; label: string }> = [
     { value: 'single', label: 'Single' },
     { value: 'sliding', label: 'Sliding' },
@@ -255,19 +268,21 @@ export const DoorEditor: React.FC<DoorEditorProps> = ({
         <div>
           <label className="block text-sm font-semibold text-slate-300 mb-3">Door Width</label>
           <div>
-            <label className="block text-xs text-slate-400 mb-1">Width (mm)</label>
-            <input
-              type="number"
-              value={door.widthMm}
-              onChange={(e) => handleChange({ widthMm: parseFloat(e.target.value) })}
-              step="10"
-              min="600"
-              max={style === 'sliding' || style === 'double' ? 3000 : 1200}
+            <label className="block text-xs text-slate-400 mb-1">Width ({doorWidthUnit(units)})</label>
+            <DraftNumberInput
+              // Changing door or units discards an uncommitted draft instead of reinterpreting it.
+              key={`${door.id}:${units}`}
+              displayValue={doorWidthDisplayValue(door.widthMm, units)}
+              parse={(raw) => doorWidthInputMm(raw, units)}
+              onCommit={(widthMm) => handleChange({ widthMm })}
+              step={widthLimits.step}
+              min={widthLimits.min}
+              max={widthLimits.max}
               className="w-full px-3 py-2 bg-slate-800/70 border border-slate-700 rounded-lg text-white focus:border-aqua-500 focus:ring-1 focus:ring-aqua-500/50 focus:outline-none"
             />
           </div>
           <p className="text-xs text-slate-400 mt-1">
-            {style === 'sliding' || style === 'double' ? 'Wide openings may be up to 3000mm' : 'Standard door: 800-900mm'}
+            {doorWidthHint(wideOpening, units)}
           </p>
         </div>
 

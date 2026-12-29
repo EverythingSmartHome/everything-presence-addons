@@ -4,13 +4,16 @@ import { getAllFurnitureByCategory, getFurnitureCategories } from '../furniture/
 import { getFurnitureIcon } from '../furniture/icons';
 import { useCustomAssets } from '../hooks/useCustomAssets';
 import { CustomFurniturePreview, getCustomFurnitureType } from '../furniture/customVisual';
+import { formatFurnitureSize } from '../utils/displayMeasurements';
 
 interface FurnitureLibraryProps {
   onSelect: (furnitureType: FurnitureType) => void;
   onClose: () => void;
+  /** Display units for the default sizes shown on each card. */
+  units: 'metric' | 'imperial';
 }
 
-export const FurnitureLibrary: React.FC<FurnitureLibraryProps> = ({ onSelect, onClose }) => {
+export const FurnitureLibrary: React.FC<FurnitureLibraryProps> = ({ onSelect, onClose, units }) => {
   const [selectedCategory, setSelectedCategory] = useState('all');
   const titleId = useId();
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -112,7 +115,7 @@ export const FurnitureLibrary: React.FC<FurnitureLibraryProps> = ({ onSelect, on
                       {item.label}
                     </div>
                     <div className="mt-1 text-xs text-slate-400">
-                      {(item.defaultWidth / 1000).toFixed(1)}m x {(item.defaultDepth / 1000).toFixed(1)}m
+                      {formatFurnitureSize(item.defaultWidth, item.defaultDepth, units)}
                     </div>
                   </div>
                 </button>

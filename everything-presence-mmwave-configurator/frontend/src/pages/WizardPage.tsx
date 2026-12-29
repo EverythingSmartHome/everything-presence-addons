@@ -6,6 +6,13 @@ import { ZoneEditor } from '../components/ZoneEditor';
 import { FurnitureLibrary } from '../components/FurnitureLibrary';
 import { FurnitureEditor } from '../components/FurnitureEditor';
 import { DoorEditor } from '../components/DoorEditor';
+import { DraftNumberInput } from '../components/DraftNumberInput';
+import {
+  displayLengthUnit,
+  furnitureSizeStep,
+  lengthDisplayValue,
+  positiveLengthInputMm,
+} from '../utils/displayMeasurements';
 import { ThemeSwitcher } from '../components/ThemeSwitcher';
 import { EntityDiscovery } from '../components/EntityDiscovery';
 import {
@@ -3070,34 +3077,26 @@ export const WizardPage: React.FC<WizardPageProps> = ({
                       </label>
                       <div className="grid grid-cols-2 gap-2">
                         <label className="block text-xs font-semibold text-slate-400">
-                          Width (m)
-                          <input
-                            type="number"
-                            min="0.1"
-                            step="0.1"
-                            value={(selectedFurniture.width / 1000).toFixed(2)}
-                            onChange={(e) => {
-                              const width = Number(e.target.value) * 1000;
-                              if (Number.isFinite(width) && width > 0) {
-                                handleFurnitureChange({ ...selectedFurniture, width });
-                              }
-                            }}
+                          Width ({displayLengthUnit(units)})
+                          <DraftNumberInput
+                            key={`width:${selectedFurniture.id}:${units}`}
+                            min={furnitureSizeStep(units)}
+                            step={furnitureSizeStep(units)}
+                            displayValue={lengthDisplayValue(selectedFurniture.width, units)}
+                            parse={(raw) => positiveLengthInputMm(raw, units)}
+                            onCommit={(width) => handleFurnitureChange({ ...selectedFurniture, width })}
                             className="mt-1 w-full rounded-md border border-slate-700 bg-slate-900 px-2 py-2 text-sm text-slate-100"
                           />
                         </label>
                         <label className="block text-xs font-semibold text-slate-400">
-                          Depth (m)
-                          <input
-                            type="number"
-                            min="0.1"
-                            step="0.1"
-                            value={(selectedFurniture.depth / 1000).toFixed(2)}
-                            onChange={(e) => {
-                              const depth = Number(e.target.value) * 1000;
-                              if (Number.isFinite(depth) && depth > 0) {
-                                handleFurnitureChange({ ...selectedFurniture, depth });
-                              }
-                            }}
+                          Depth ({displayLengthUnit(units)})
+                          <DraftNumberInput
+                            key={`depth:${selectedFurniture.id}:${units}`}
+                            min={furnitureSizeStep(units)}
+                            step={furnitureSizeStep(units)}
+                            displayValue={lengthDisplayValue(selectedFurniture.depth, units)}
+                            parse={(raw) => positiveLengthInputMm(raw, units)}
+                            onCommit={(depth) => handleFurnitureChange({ ...selectedFurniture, depth })}
                             className="mt-1 w-full rounded-md border border-slate-700 bg-slate-900 px-2 py-2 text-sm text-slate-100"
                           />
                         </label>
@@ -3462,6 +3461,7 @@ export const WizardPage: React.FC<WizardPageProps> = ({
               onDelete={() => handleDoorDelete(selectedDoor.id)}
               onClose={() => setSelectedDoorId(null)}
               maxSegmentIndex={Math.max(0, (selectedRoom?.roomShell?.points?.length ?? 1) - 1)}
+              units={units}
             />
           )}
 
@@ -3470,6 +3470,7 @@ export const WizardPage: React.FC<WizardPageProps> = ({
             <FurnitureLibrary
               onSelect={handleAddFurniture}
               onClose={() => setShowFurnitureLibrary(false)}
+              units={units}
             />
           )}
 
@@ -3481,6 +3482,7 @@ export const WizardPage: React.FC<WizardPageProps> = ({
                 onChange={handleFurnitureChange}
                 onDelete={() => handleFurnitureDelete(selectedFurniture.id)}
                 onClose={() => setSelectedFurnitureId(null)}
+                units={units}
               />
             </div>
           )}
