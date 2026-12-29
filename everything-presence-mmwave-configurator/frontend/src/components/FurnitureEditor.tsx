@@ -2,6 +2,14 @@ import React from 'react';
 import { FurnitureInstance } from '../api/types';
 import { getFurnitureType } from '../furniture/catalog';
 import { getFurnitureIcon } from '../furniture/icons';
+import {
+  displayLengthUnit,
+  furnitureSizeStep,
+  lengthDisplayValue,
+  lengthInputMm,
+  positiveLengthInputMm,
+} from '../utils/displayMeasurements';
+import { DraftNumberInput } from './DraftNumberInput';
 
 interface FurnitureEditorProps {
   furniture: FurnitureInstance;
@@ -10,7 +18,12 @@ interface FurnitureEditorProps {
   onClose?: () => void;
   /** Pins this item so it can no longer be selected or dragged on the canvas. */
   onToggleLock?: () => void;
+  /** Display units; stored values stay in millimetres. */
+  units: 'metric' | 'imperial';
 }
+
+const inputClassName =
+  'w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-white focus:border-aqua-500 focus:outline-none';
 
 export const FurnitureEditor: React.FC<FurnitureEditorProps> = ({
   furniture,
@@ -18,10 +31,17 @@ export const FurnitureEditor: React.FC<FurnitureEditorProps> = ({
   onDelete,
   onClose,
   onToggleLock,
+  units,
 }) => {
   const furnitureType = getFurnitureType(furniture.typeId);
   const Icon = getFurnitureIcon(furniture.typeId);
   const isLocked = !!furniture.locked;
+
+  const unit = displayLengthUnit(units);
+  const step = furnitureSizeStep(units);
+  // Changing item or units discards an uncommitted draft instead of reinterpreting it.
+  const draftKey = `${furniture.id}:${units}`;
+  const parseSize = (raw: string) => positiveLengthInputMm(raw, units);
 
   const handleChange = (updates: Partial<FurnitureInstance>) => {
     onChange({ ...furniture, ...updates });
@@ -91,23 +111,25 @@ export const FurnitureEditor: React.FC<FurnitureEditorProps> = ({
           <label className="block text-sm font-semibold text-slate-300 mb-3">Position</label>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs text-slate-400 mb-1">X (m)</label>
-              <input
-                type="number"
-                value={(furniture.x / 1000).toFixed(2)}
-                onChange={(e) => handleChange({ x: parseFloat(e.target.value) * 1000 })}
-                step="0.1"
-                className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-white focus:border-aqua-500 focus:outline-none"
+              <label className="block text-xs text-slate-400 mb-1">X ({unit})</label>
+              <DraftNumberInput
+                key={`x:${draftKey}`}
+                displayValue={lengthDisplayValue(furniture.x, units)}
+                parse={(raw) => lengthInputMm(raw, units)}
+                onCommit={(x) => handleChange({ x })}
+                step={step}
+                className={inputClassName}
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Y (m)</label>
-              <input
-                type="number"
-                value={(furniture.y / 1000).toFixed(2)}
-                onChange={(e) => handleChange({ y: parseFloat(e.target.value) * 1000 })}
-                step="0.1"
-                className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-white focus:border-aqua-500 focus:outline-none"
+              <label className="block text-xs text-slate-400 mb-1">Y ({unit})</label>
+              <DraftNumberInput
+                key={`y:${draftKey}`}
+                displayValue={lengthDisplayValue(furniture.y, units)}
+                parse={(raw) => lengthInputMm(raw, units)}
+                onCommit={(y) => handleChange({ y })}
+                step={step}
+                className={inputClassName}
               />
             </div>
           </div>
@@ -118,12 +140,12 @@ export const FurnitureEditor: React.FC<FurnitureEditorProps> = ({
           <label className="block text-sm font-semibold text-slate-300 mb-3">Size</label>
           <div className="space-y-3">
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Width (m)</label>
-              <input
-                type="number"
-                value={(furniture.width / 1000).toFixed(2)}
-                onChange={(e) => {
-                  const newWidth = parseFloat(e.target.value) * 1000;
+              <label className="block text-xs text-slate-400 mb-1">Width ({unit})</label>
+              <DraftNumberInput
+                key={`width:${draftKey}`}
+                displayValue={lengthDisplayValue(furniture.width, units)}
+                parse={parseSize}
+                onCommit={(newWidth) => {
                   if (furniture.aspectRatioLocked && furnitureType) {
                     const aspectRatio = furnitureType.defaultWidth / furnitureType.defaultDepth;
                     handleChange({ width: newWidth, depth: newWidth / aspectRatio });
@@ -131,18 +153,18 @@ export const FurnitureEditor: React.FC<FurnitureEditorProps> = ({
                     handleChange({ width: newWidth });
                   }
                 }}
-                step="0.1"
-                min="0.1"
-                className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-white focus:border-aqua-500 focus:outline-none"
+                step={step}
+                min={step}
+                className={inputClassName}
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Depth (m)</label>
-              <input
-                type="number"
-                value={(furniture.depth / 1000).toFixed(2)}
-                onChange={(e) => {
-                  const newDepth = parseFloat(e.target.value) * 1000;
+              <label className="block text-xs text-slate-400 mb-1">Depth ({unit})</label>
+              <DraftNumberInput
+                key={`depth:${draftKey}`}
+                displayValue={lengthDisplayValue(furniture.depth, units)}
+                parse={parseSize}
+                onCommit={(newDepth) => {
                   if (furniture.aspectRatioLocked && furnitureType) {
                     const aspectRatio = furnitureType.defaultWidth / furnitureType.defaultDepth;
                     handleChange({ depth: newDepth, width: newDepth * aspectRatio });
@@ -150,16 +172,16 @@ export const FurnitureEditor: React.FC<FurnitureEditorProps> = ({
                     handleChange({ depth: newDepth });
                   }
                 }}
-                step="0.1"
-                min="0.1"
-                className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-lg text-white focus:border-aqua-500 focus:outline-none"
+                step={step}
+                min={step}
+                className={inputClassName}
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Height (m) - Info only</label>
+              <label className="block text-xs text-slate-400 mb-1">Height ({unit}) - Info only</label>
               <input
                 type="number"
-                value={(furniture.height / 1000).toFixed(2)}
+                value={lengthDisplayValue(furniture.height, units)}
                 disabled
                 className="w-full px-3 py-2 bg-slate-800/50 border border-slate-700 rounded-lg text-slate-400 cursor-not-allowed"
               />
