@@ -129,21 +129,20 @@ export class FirmwareService {
   }
 
   /**
-   * Resolve a service: the device mapping's saved service, the service saved for a device
-   * without a mapping, or (when the key is missing) one resolved on demand for this device
-   * and saved. Returns null when it cannot be resolved.
+   * Resolve a service. Firmware services go through the resolver: a saved service is used only
+   * when it is this device's own action (`esphome.<node><suffix>`); otherwise one is resolved
+   * on demand for this device and saved. Returns null when it cannot be resolved.
    */
   async resolveService(deviceId: string, serviceKey: string): Promise<ResolvedService | null> {
-    let fullService: string | null | undefined = this.serviceResolver
-      ? this.serviceResolver.getStoredService(deviceId, serviceKey)
-      : deviceMappingStorage.getMapping(deviceId)?.serviceMappings?.[serviceKey];
-
-    if (!fullService && this.serviceResolver && (FIRMWARE_SERVICE_KEYS as readonly string[]).includes(serviceKey)) {
+    let fullService: string | null | undefined;
+    if (this.serviceResolver && (FIRMWARE_SERVICE_KEYS as readonly string[]).includes(serviceKey)) {
       const resolution = await this.serviceResolver.resolve(deviceId);
       fullService = resolution.services[serviceKey as FirmwareServiceKey];
       if (!fullService) {
         logger.warn({ deviceId, serviceKey, code: resolution.code }, 'Firmware service could not be resolved on demand');
       }
+    } else {
+      fullService = deviceMappingStorage.getMapping(deviceId)?.serviceMappings?.[serviceKey];
     }
 
     if (!fullService) {

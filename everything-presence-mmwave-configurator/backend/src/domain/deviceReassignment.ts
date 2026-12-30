@@ -19,7 +19,7 @@ import type { MappingReassignmentInfo } from '../debug/mappingDiagnostics';
 import { logger } from '../logger';
 import { extractEsphomeNodeName, filterEverythingPresenceDevices } from './everythingPresenceDevices';
 import { resolveEsphomeOwnership, safeEsphomeEntryIds, type EsphomeEntryLookup } from './esphomeOwnership';
-import { KNOWN_SERVICE_SUFFIXES, matchDeviceServices } from './deviceServiceMatching';
+import { KNOWN_SERVICE_SUFFIXES, esphomeNodeNameFor, matchDeviceServices } from './deviceServiceMatching';
 
 /**
  * Re-attaches stored data to a sensor whose Home Assistant device id changed.
@@ -713,7 +713,7 @@ export class DeviceReassignmentService {
     source: DeviceMapping
   ): Promise<{ esphomeNodeName?: string; serviceMappings: Record<string, string>; servicesKnown: boolean }> {
     if (!target) return { serviceMappings: {}, servicesKnown: true };
-    const node = extractEsphomeNodeName(target) || undefined;
+    const node = esphomeNodeNameFor(target);
     // Shared with on-demand firmware service resolution (firmwareServiceResolver).
     const match = await matchDeviceServices(this.deps.readTransport, target.id, node);
     if (!match.servicesKnown) {

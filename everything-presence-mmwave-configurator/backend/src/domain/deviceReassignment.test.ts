@@ -97,6 +97,8 @@ const service = (
     entitiesComplete?: boolean;
     esphomeIds?: string[] | null;
     services?: string[];
+    /** Actions get_services_for_target returns for the target (default none). */
+    forTarget?: string[];
     stores?: ReassignmentStores;
     /**
      * 'rest' mimics RestReadTransport, whose service lookups always return [];
@@ -133,7 +135,7 @@ const service = (
           : {
             listDevicesDetailed: async () => ({ devices, complete: options.devicesComplete ?? true }),
             listEntityRegistryDetailed: async () => ({ entries: entities, complete: options.entitiesComplete ?? true }),
-            getServicesForTarget: async () => [],
+            getServicesForTarget: async () => options.forTarget ?? [],
             getServicesByDomain: async () => options.services ?? nodeServices(NODE),
           },
     stores: options.stores,
@@ -436,6 +438,33 @@ test('backupDataFilesBeforeReassign skips missing files and never overwrites an 
   assert.deepEqual(first, ['rooms.json.pre-reassign-2026-12-13T10-00-00-000Z']);
   assert.deepEqual(second, ['rooms.json.pre-reassign-2026-12-13T10-00-00-000Z-1']);
   assert.equal(fs.readFileSync(path.join(dir, second[0]), 'utf-8'), '[1]');
+});
+
+test("another device's actions listed for the destination by get_services_for_target are never chosen", async () => {
+  const id = ids();
+  await seed(id.old, mapped);
+
+  await service([device(id.live)], liveEntities(id.live), {
+    forTarget: nodeServices('lite_other'),
+    services: nodeServices('lite_other'),
+  }).reconcile();
+
+  const moved = deviceMappingStorage.getMapping(id.live);
+  assert.equal(moved?.serviceMappings, undefined);
+});
+
+test("when get_services_for_target lists both, only the destination node's actions are chosen", async () => {
+  const id = ids();
+  await seed(id.old, mapped);
+
+  await service([device(id.live)], liveEntities(id.live), {
+    forTarget: [...nodeServices('lite_other'), ...nodeServices(NODE)],
+    services: [],
+  }).reconcile();
+
+  const moved = deviceMappingStorage.getMapping(id.live);
+  assert.equal(moved?.serviceMappings?.getBuildFlags, `esphome.${NODE}_get_build_flags`);
+  assert.equal(moved?.serviceMappings?.setUpdateManifest, `esphome.${NODE}_set_update_manifest`);
 });
 
 test('services named with the underscore spelling of a hyphenated node name resolve for the destination', async () => {

@@ -60,16 +60,19 @@ interface FakeHa {
 }
 
 const transport = (ha: FakeHa) => {
-  const calls = { listDevices: 0 };
+  const calls = { serviceLookups: 0 };
   return {
     calls,
-    listDevices: async () => {
-      calls.listDevices += 1;
-      return ha.devices;
-    },
+    listDevices: async () => ha.devices,
     listEntityRegistryDetailed: async () => ({ entries: ha.entities ?? [], complete: ha.registryComplete ?? true }),
-    getServicesForTarget: async (target: { device_id?: string[] }) => ha.forTarget?.[target.device_id?.[0] ?? ''] ?? [],
-    getServicesByDomain: async (domain: string) => (domain === 'esphome' ? ha.esphome ?? [] : []),
+    getServicesForTarget: async (target: { device_id?: string[] }) => {
+      calls.serviceLookups += 1;
+      return ha.forTarget?.[target.device_id?.[0] ?? ''] ?? [];
+    },
+    getServicesByDomain: async (domain: string) => {
+      calls.serviceLookups += 1;
+      return domain === 'esphome' ? ha.esphome ?? [] : [];
+    },
   };
 };
 
@@ -109,12 +112,12 @@ test('device with no mapping: resolves by its own node name and saves outside de
   assert.equal(deviceMappingStorage.hasMapping('dev-a'), false);
   assert.deepEqual(firmwareServiceStorage.get('dev-a')?.serviceMappings, result.services);
 
-  // Saved services are reused without asking Home Assistant again.
-  const before = ha.calls.listDevices;
-  assert.equal(resolver.getStoredService('dev-a', 'getBuildFlags'), 'esphome.lite_a_get_build_flags');
+  // Saved services that match the node are reused without looking services up again.
+  const before = ha.calls.serviceLookups;
   const again = await resolver.resolve('dev-a');
   assert.equal(again.ok, true);
-  assert.equal(ha.calls.listDevices, before);
+  assert.equal(again.services.getBuildFlags, 'esphome.lite_a_get_build_flags');
+  assert.equal(ha.calls.serviceLookups, before);
 });
 
 test('mapping with empty serviceMappings: merges services found for the device id, keeping everything else', async () => {
@@ -184,6 +187,119 @@ test("another device's services are never chosen", async () => {
   assert.deepEqual(result.services, {});
   assert.equal(firmwareServiceStorage.get('dev-d'), null);
   assert.equal(deviceMappingStorage.hasMapping('dev-d'), false);
+});
+
+test("get_services_for_target listing only another device's actions: nothing is chosen", async () => {
+  const ha = transport({
+    devices: [device('dev-s', 'lite_s'), device('dev-other-s', 'lite_other')],
+    entities: [entity('binary_sensor.s', 'dev-s'), entity('binary_sensor.other_s', 'dev-other-s')],
+    forTarget: { 'dev-s': ['esphome.lite_other_get_build_flags', 'esphome.lite_other_set_update_manifest'] },
+    esphome: ['esphome.lite_other_get_build_flags', 'esphome.lite_other_set_update_manifest'],
+  });
+  const result = await new FirmwareServiceResolver({ readTransport: ha, esphomeEntries }).resolve('dev-s');
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.services, {});
+  assert.equal(result.code, 'SERVICES_NOT_FOUND');
+  assert.equal(firmwareServiceStorage.get('dev-s'), null);
+});
+
+test("get_services_for_target listing this and another device's actions: only this node's are chosen", async () => {
+  const ha = transport({
+    devices: [device('dev-t', 'lite_t'), device('dev-other-t', 'lite_other')],
+    entities: [entity('binary_sensor.t', 'dev-t')],
+    forTarget: {
+      'dev-t': [
+        'esphome.lite_other_get_build_flags',
+        'esphome.lite_other_set_update_manifest',
+        'esphome.lite_t_get_build_flags',
+        'esphome.lite_t_set_update_manifest',
+      ],
+    },
+  });
+  const result = await new FirmwareServiceResolver({ readTransport: ha, esphomeEntries }).resolve('dev-t');
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.services, {
+    getBuildFlags: 'esphome.lite_t_get_build_flags',
+    setUpdateManifest: 'esphome.lite_t_set_update_manifest',
+  });
+});
+
+test('a hyphenated node uses the underscore action listed for the device id', async () => {
+  const ha = transport({
+    devices: [device('dev-u', 'everything-presence-lite-u1')],
+    entities: [entity('binary_sensor.u', 'dev-u')],
+    forTarget: {
+      'dev-u': ['esphome.everything_presence_lite_u1_get_build_flags', 'esphome.everything_presence_lite_u1_set_update_manifest'],
+    },
+  });
+  const result = await new FirmwareServiceResolver({ readTransport: ha, esphomeEntries }).resolve('dev-u');
+  assert.equal(result.ok, true);
+  assert.equal(result.services.getBuildFlags, 'esphome.everything_presence_lite_u1_get_build_flags');
+});
+
+test('a device without an ESPHome node name gets nothing, even if actions are listed for it', async () => {
+  const ha = transport({
+    devices: [device('dev-v', null)],
+    entities: [entity('binary_sensor.v', 'dev-v')],
+    forTarget: { 'dev-v': ['esphome.lite_x_get_build_flags', 'esphome.lite_x_set_update_manifest'] },
+  });
+  const result = await new FirmwareServiceResolver({ readTransport: ha, esphomeEntries }).resolve('dev-v');
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'SERVICES_NOT_FOUND');
+});
+
+test("a saved mapping pointing at another node's actions is ignored and re-resolved for this device", async () => {
+  await deviceMappingStorage.saveMapping(
+    mapping('dev-w', {
+      serviceMappings: {
+        getBuildFlags: 'esphome.lite_other_get_build_flags',
+        setUpdateManifest: 'esphome.lite_other_set_update_manifest',
+      },
+      serviceConfirmedByUser: false,
+    })
+  );
+  const ha = transport({
+    devices: [device('dev-w', 'lite_w'), device('dev-other-w', 'lite_other')],
+    entities: [entity('binary_sensor.lounge_occupancy', 'dev-w')],
+    esphome: [
+      'esphome.lite_other_get_build_flags',
+      'esphome.lite_other_set_update_manifest',
+      'esphome.lite_w_get_build_flags',
+      'esphome.lite_w_set_update_manifest',
+    ],
+  });
+  const resolver = new FirmwareServiceResolver({ readTransport: ha, esphomeEntries });
+  const service = new FirmwareService({ config: {} as never, serviceResolver: resolver });
+  assert.deepEqual(await service.resolveService('dev-w', 'setUpdateManifest'), {
+    key: 'setUpdateManifest',
+    domain: 'esphome',
+    service: 'lite_w_set_update_manifest',
+  });
+  assert.deepEqual(deviceMappingStorage.getMapping('dev-w')?.serviceMappings, {
+    getBuildFlags: 'esphome.lite_w_get_build_flags',
+    setUpdateManifest: 'esphome.lite_w_set_update_manifest',
+  });
+});
+
+test("a saved wrong-node mapping is never used when this device's actions cannot be found", async () => {
+  await deviceMappingStorage.saveMapping(
+    mapping('dev-x', { serviceMappings: { getBuildFlags: 'esphome.lite_other_get_build_flags' } })
+  );
+  firmwareServiceStorage.save('dev-y', { getBuildFlags: 'esphome.lite_other_get_build_flags' });
+  const ha = transport({
+    devices: [device('dev-x', 'lite_x'), device('dev-y', 'lite_y')],
+    entities: [entity('binary_sensor.lounge_occupancy', 'dev-x'), entity('binary_sensor.y', 'dev-y')],
+    esphome: ['esphome.lite_other_get_build_flags'],
+  });
+  const resolver = new FirmwareServiceResolver({ readTransport: ha, esphomeEntries });
+  const mapped = await resolver.resolve('dev-x');
+  assert.equal(mapped.ok, false);
+  assert.deepEqual(mapped.services, {});
+  const stored = await resolver.resolve('dev-y');
+  assert.equal(stored.ok, false);
+  assert.deepEqual(stored.services, {});
+  const service = new FirmwareService({ config: {} as never, serviceResolver: resolver });
+  assert.equal(await service.resolveService('dev-x', 'getBuildFlags'), null);
 });
 
 test('node name with hyphens matches the underscore service name only when that service exists', async () => {

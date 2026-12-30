@@ -2,14 +2,14 @@ import { deviceMappingStorage, type DeviceMapping } from '../config/deviceMappin
 import { firmwareServiceStorage } from '../config/firmwareServiceStorage';
 import { readEntityRegistryDetailed, type IHaReadTransport } from '../ha/readTransport';
 import { logger } from '../logger';
-import { matchDeviceServices } from './deviceServiceMatching';
+import { esphomeNodeNameFor, isOwnKnownService, matchDeviceServices } from './deviceServiceMatching';
 import {
   isEsphomeDeviceRecord,
   resolveEsphomeOwnership,
   safeEsphomeEntryIds,
   type EsphomeEntryLookup,
 } from './esphomeOwnership';
-import { extractEsphomeNodeName, filterEverythingPresenceDevices } from './everythingPresenceDevices';
+import { filterEverythingPresenceDevices } from './everythingPresenceDevices';
 
 /** Firmware service keys, in the order they are needed (check, then install). */
 export const FIRMWARE_SERVICE_KEYS = ['getBuildFlags', 'setUpdateManifest'] as const;
@@ -94,14 +94,14 @@ const pickFirmwareServices =(source: Record<string, string> | null | undefined):
  * Resolves the ESPHome firmware services (get_build_flags, set_update_manifest) of a device
  * on demand, when its saved mapping does not have them or it has no mapping at all.
  *
- * Resolution is scoped to the device itself (shared `matchDeviceServices`): services Home
- * Assistant lists for the device id, otherwise `esphome.<node>_...` for the device's OWN node
- * name and only when that service exists. Another integration's record, or a stale entry
- * without entities, never gets services by node name.
+ * Resolution is scoped to the device itself (shared `matchDeviceServices`): only the exact
+ * action `esphome.<node><suffix>` for the device's OWN node name is accepted, when Home
+ * Assistant lists it for the device id or (with positive evidence) in the esphome domain.
+ * Another integration's record never gets services.
  *
- * Results are saved: merged into an existing mapping (missing keys only; entity mappings and
- * confirmation flags untouched), or for a device with no mapping in a separate store so the
- * device never starts to look configured.
+ * Results are saved: merged into an existing mapping (missing or wrong-node keys only; entity
+ * mappings and confirmation flags untouched), or for a device with no mapping in a separate
+ * store so the device never starts to look configured.
  */
 export class FirmwareServiceResolver {
   private readonly stores: FirmwareServiceStores;
@@ -110,31 +110,24 @@ export class FirmwareServiceResolver {
     this.stores = deps.stores ?? defaultFirmwareServiceStores;
   }
 
-  /** The saved service for a key: the device mapping's, or (only without a mapping) the separate store's. */
-  getStoredService(deviceId: string, key: string): string | null {
-    const mapping = this.stores.getMapping(deviceId);
-    const stored = mapping ? mapping.serviceMappings?.[key] : this.stores.getResolved(deviceId)?.[key];
-    return typeof stored === 'string' && stored.length > 0 ? stored : null;
-  }
-
   /**
    * Return the device's firmware services, resolving and saving any that are missing.
-   * A mapping's saved services are never replaced. For a device without a mapping,
-   * `refresh` ignores the separate store and resolves again (a stale entry is dropped
-   * when nothing resolves).
+   *
+   * A saved service is used only when it is exactly `esphome.<node><suffix>` for this device's
+   * current node name; any other saved value (e.g. another device's action saved earlier) is
+   * treated as missing and resolved again. A user-confirmed value is kept, with a warning.
+   * For a device without a mapping, `refresh` ignores the separate store and resolves again
+   * (a stale entry is dropped when nothing resolves).
    */
   async resolve(deviceId: string, options: { refresh?: boolean } = {}): Promise<FirmwareServiceResolution> {
     const mapping = this.stores.getMapping(deviceId);
-    const saved = mapping
+    const rawSaved = mapping
       ? pickFirmwareServices(mapping.serviceMappings)
       : options.refresh
         ? {}
         : pickFirmwareServices(this.stores.getResolved(deviceId));
-    const storedIn = mapping ? 'mapping' : Object.keys(saved).length > 0 ? 'firmwareServiceStore' : 'none';
-    const missing = FIRMWARE_SERVICE_KEYS.filter((key) => !saved[key]);
-    if (missing.length === 0) {
-      return { deviceId, ok: true, services: saved, storedIn, resolvedKeys: [] };
-    }
+    const storedIn = mapping ? 'mapping' : Object.keys(rawSaved).length > 0 ? 'firmwareServiceStore' : 'none';
+    let saved: Partial<Record<FirmwareServiceKey, string>> = rawSaved;
 
     const failure = (code: FirmwareServiceIssueCode, message: string): FirmwareServiceResolution => ({
       deviceId,
@@ -145,9 +138,13 @@ export class FirmwareServiceResolver {
       code,
       message,
     });
+    const complete = () => FIRMWARE_SERVICE_KEYS.every((key) => saved[key]);
 
+    // Without the device registry the saved values cannot be checked against the node name;
+    // they are returned as before (calling them needs Home Assistant anyway).
     const transport = this.deps.readTransport;
     if (!transport?.listDevices) {
+      if (complete()) return { deviceId, ok: true, services: saved, storedIn, resolvedKeys: [] };
       return failure('HA_UNAVAILABLE', 'Home Assistant is not connected, so firmware services cannot be looked up. Try again shortly.');
     }
 
@@ -156,9 +153,37 @@ export class FirmwareServiceResolver {
       devices = await transport.listDevices();
     } catch (err) {
       logger.warn({ err, deviceId }, 'Firmware service resolution: device registry read failed');
+      if (complete()) return { deviceId, ok: true, services: saved, storedIn, resolvedKeys: [] };
       return failure('HA_UNAVAILABLE', 'Could not read the Home Assistant device registry. Try again shortly.');
     }
     const device = devices.find((entry) => entry.id === deviceId);
+    const node = esphomeNodeNameFor(device);
+
+    // Saved values must be this node's own actions.
+    saved = {};
+    for (const key of FIRMWARE_SERVICE_KEYS) {
+      const value = rawSaved[key];
+      if (!value) continue;
+      if (isOwnKnownService(key, value, node)) {
+        saved[key] = value;
+      } else if (mapping?.serviceConfirmedByUser) {
+        logger.warn(
+          { deviceId, key, service: value, node },
+          "User-confirmed firmware service does not match this device's ESPHome node name; keeping it"
+        );
+        saved[key] = value;
+      } else {
+        logger.warn(
+          { deviceId, key, service: value, node },
+          "Saved firmware service does not match this device's ESPHome node name; ignoring it and resolving again"
+        );
+      }
+    }
+    const missing = FIRMWARE_SERVICE_KEYS.filter((key) => !saved[key]);
+    if (missing.length === 0) {
+      return { deviceId, ok: true, services: saved, storedIn, resolvedKeys: [] };
+    }
+
     if (!device) {
       return failure(
         'DEVICE_NOT_FOUND',
@@ -180,11 +205,12 @@ export class FirmwareServiceResolver {
       );
     }
 
-    // A stale duplicate registry entry shares the live device's node name, so the node-name
-    // lookup needs positive evidence that this entry is the right one: an authoritative
-    // entity-registry read showing entities for it, or no other device record with the same
-    // node name. Device-target lookup (by device id) is always used.
-    let node = extractEsphomeNodeName(device);
+    // A stale duplicate registry entry shares the live device's node name, so confirming this
+    // node's action from the esphome domain list needs positive evidence that this entry is the
+    // right one: an authoritative entity-registry read showing entities for it, or no other
+    // device record with the same node name. An exact action Home Assistant lists for the
+    // device id is always accepted.
+    let domainFallback = true;
     let nodeBlocked: 'ambiguous' | 'registry_unavailable' | null = null;
     if (node) {
       const registry = await readEntityRegistryDetailed(transport);
@@ -192,12 +218,12 @@ export class FirmwareServiceResolver {
       const hasOwnEntities = authoritative && registry.entries.some((entry) => entry.device_id === deviceId);
       if (authoritative && !hasOwnEntities) {
         logger.warn({ deviceId, node }, 'Firmware service resolution: skipping node-name lookup for a device without entities');
-        node = undefined;
+        domainFallback = false;
       } else if (!authoritative) {
         const key = normalizeNodeName(node);
         const siblings = devices.filter((entry) => {
           if (entry.id === deviceId) return false;
-          const other = extractEsphomeNodeName(entry);
+          const other = esphomeNodeNameFor(entry);
           return Boolean(other) && normalizeNodeName(other as string) === key;
         });
         if (siblings.length > 0) {
@@ -206,12 +232,12 @@ export class FirmwareServiceResolver {
             'Firmware service resolution: skipping node-name lookup; another device entry shares the node name and the entity registry cannot tell them apart'
           );
           nodeBlocked = registry.complete ? 'ambiguous' : 'registry_unavailable';
-          node = undefined;
+          domainFallback = false;
         }
       }
     }
 
-    const match = await matchDeviceServices(transport, deviceId, node);
+    const match = await matchDeviceServices(transport, deviceId, node, { domainFallback });
     const found = pickFirmwareServices(match.serviceMappings);
     const resolvedKeys = missing.filter((key) => found[key]);
     const services: Partial<Record<FirmwareServiceKey, string>> = { ...saved };
@@ -220,7 +246,7 @@ export class FirmwareServiceResolver {
     let savedTo: FirmwareServiceResolution['storedIn'] = storedIn;
     if (resolvedKeys.length > 0) {
       try {
-        savedTo = await this.persist(deviceId, services, resolvedKeys);
+        savedTo = await this.persist(deviceId, services, resolvedKeys, node);
       } catch (err) {
         logger.warn({ err, deviceId }, 'Firmware service resolution: could not save resolved services');
       }
@@ -270,14 +296,19 @@ export class FirmwareServiceResolver {
   private async persist(
     deviceId: string,
     services: Partial<Record<FirmwareServiceKey, string>>,
-    resolvedKeys: FirmwareServiceKey[]
+    resolvedKeys: FirmwareServiceKey[],
+    node: string | undefined
   ): Promise<FirmwareServiceResolution['storedIn']> {
     // Re-read right before writing so a mapping saved meanwhile is merged, not replaced.
     const mapping = this.stores.getMapping(deviceId);
     if (mapping) {
       const merged = { ...(mapping.serviceMappings ?? {}) };
       for (const key of resolvedKeys) {
-        if (!merged[key]) merged[key] = services[key] as string;
+        // Fill a missing key, or replace a value that is not this node's action. A
+        // user-confirmed value is never replaced.
+        const current = merged[key];
+        const replaceable = !current || (!mapping.serviceConfirmedByUser && !isOwnKnownService(key, current, node));
+        if (replaceable) merged[key] = services[key] as string;
       }
       await this.stores.saveMapping({ ...mapping, serviceMappings: merged });
       return 'mapping';
