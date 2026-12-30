@@ -146,6 +146,7 @@ export const createServer = (config: AppConfig, deps?: ServerDependencies): expr
       config: config.firmware,
       writeClient: deps.writeClient,
       readTransport: deps.readTransport,
+      esphomeEntries,
     }));
 
     // Zone backup and restore routes

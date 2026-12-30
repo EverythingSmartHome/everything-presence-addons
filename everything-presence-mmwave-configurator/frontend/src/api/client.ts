@@ -22,6 +22,7 @@ import {
   FirmwareMigrationPhase,
   FirmwareMigrationStateResponse,
   DeviceReadinessResponse,
+  FirmwareServiceResolution,
 } from './types';
 import { AppSettings } from './types';
 
@@ -423,6 +424,17 @@ export const getDeviceConfig = async (
     body: JSON.stringify({ deviceModel, firmwareVersion, deviceId }),
   });
   return handle<DeviceConfigResponse>(res);
+};
+
+/**
+ * Resolve (and save) the device's firmware services when they are missing from its mapping,
+ * or when it has no mapping. Always resolves with { ok, code?, message? } for a handled failure.
+ */
+export const resolveFirmwareServices = async (deviceId: string): Promise<FirmwareServiceResolution> => {
+  const res = await fetch(ingressAware(`api/firmware/${encodeURIComponent(deviceId)}/services/resolve`), {
+    method: 'POST',
+  });
+  return handle<FirmwareServiceResolution>(res);
 };
 
 export const getAvailableUpdates = async (

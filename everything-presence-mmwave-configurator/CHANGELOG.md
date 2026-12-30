@@ -1,3 +1,6 @@
+## Unreleased
+* Firmware update check works for devices without a room or saved firmware services: the services are found and saved on demand, and the reason is shown next to Check for Updates when a check cannot start (#459)
+
 ## 2.2.11
 Furniture and door sizes in the Room Designer now follow your metric/imperial setting: furniture in metres or feet, door widths in millimetres or inches.
 

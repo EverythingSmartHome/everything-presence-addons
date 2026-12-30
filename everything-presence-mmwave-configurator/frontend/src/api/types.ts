@@ -765,6 +765,27 @@ export interface AvailableUpdatesResponse {
   hasUpdates: boolean;
 }
 
+export type FirmwareServiceKey = 'getBuildFlags' | 'setUpdateManifest';
+
+export type FirmwareServiceIssueCode =
+  | 'HA_UNAVAILABLE'
+  | 'DEVICE_NOT_FOUND'
+  | 'NOT_ESPHOME'
+  | 'SERVICES_NOT_FOUND'
+  | 'RESYNC_REQUIRED';
+
+/** Result of POST /api/firmware/:deviceId/services/resolve. */
+export interface FirmwareServiceResolution {
+  deviceId: string;
+  /** True when the build flags service (needed to check for updates) is known. */
+  ok: boolean;
+  services: Partial<Record<FirmwareServiceKey, string>>;
+  storedIn: 'mapping' | 'firmwareServiceStore' | 'none';
+  resolvedKeys: FirmwareServiceKey[];
+  code?: FirmwareServiceIssueCode;
+  message?: string;
+}
+
 export interface FirmwareValidationResponse {
   validation: FirmwareValidation;
 }

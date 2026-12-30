@@ -9,18 +9,44 @@ import type { FirmwareConfig } from '../config';
 import { DEFAULT_FIRMWARE_INDEX_URLS } from '../types/firmware';
 import { deviceEntityService } from '../domain/deviceEntityService';
 import { firmwareMigrationStorage, FirmwareMigrationPhase } from '../config/firmwareMigrationStorage';
+import { FirmwareServiceResolver } from '../domain/firmwareServiceResolver';
+import type { EsphomeEntryLookup } from '../domain/esphomeOwnership';
 
 export interface FirmwareRouterDependencies {
   config: FirmwareConfig;
   writeClient: IHaWriteClient;
   readTransport?: IHaReadTransport;
+  esphomeEntries?: EsphomeEntryLookup;
+  /** Override for tests; built from readTransport/esphomeEntries otherwise. */
+  serviceResolver?: FirmwareServiceResolver;
 }
 
 export const createFirmwareRouter = (deps: FirmwareRouterDependencies): Router => {
   const router = Router();
+  const serviceResolver =
+    deps.serviceResolver ??
+    new FirmwareServiceResolver({ readTransport: deps.readTransport, esphomeEntries: deps.esphomeEntries });
   const firmwareService = new FirmwareService({
     config: deps.config,
     writeClient: deps.writeClient,
+    serviceResolver,
+  });
+
+  /**
+   * POST /api/firmware/:deviceId/services/resolve
+   * Return the device's firmware services (get_build_flags, set_update_manifest), resolving
+   * and saving any that are missing. Always 200 with { ok, services, code?, message? } so the
+   * UI can show why a check cannot start; 500 only for unexpected failures.
+   */
+  router.post('/:deviceId/services/resolve', async (req, res) => {
+    const { deviceId } = req.params;
+    try {
+      const resolution = await serviceResolver.resolve(deviceId, { refresh: true });
+      return res.json(resolution);
+    } catch (error) {
+      logger.error({ error, deviceId }, 'Failed to resolve firmware services');
+      return res.status(500).json({ error: 'Failed to resolve firmware services' });
+    }
   });
 
   /**
@@ -301,7 +327,8 @@ export const createFirmwareRouter = (deps: FirmwareRouterDependencies): Router =
       const updateService = await firmwareService.resolveService(deviceId, 'setUpdateManifest');
       if (!updateService) {
         return res.status(409).json({
-          error: 'Firmware update service not mapped. Run entity discovery to sync device entities.',
+          error:
+            'Firmware update service (set_update_manifest) not found for this device. Update the device firmware or run Re-sync Entities, then try again.',
           code: 'SERVICE_NOT_MAPPED',
           serviceKey: 'setUpdateManifest',
         });
