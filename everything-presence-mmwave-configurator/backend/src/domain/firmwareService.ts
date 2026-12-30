@@ -9,6 +9,7 @@ import { FirmwareConfig } from '../config';
 import type { IHaWriteClient } from '../ha/writeClient';
 import { deviceEntityService } from './deviceEntityService';
 import type { ResolvedService } from './deviceEntityService';
+import { FIRMWARE_SERVICE_KEYS, type FirmwareServiceKey, type FirmwareServiceResolver } from './firmwareServiceResolver';
 import {
   DeviceConfig,
   FirmwareIndex,
@@ -56,6 +57,8 @@ export interface PreparedFirmware {
 export interface FirmwareServiceDependencies {
   config: FirmwareConfig;
   writeClient?: IHaWriteClient;
+  /** On-demand resolution of firmware services missing from the saved mapping. */
+  serviceResolver?: FirmwareServiceResolver;
 }
 
 /**
@@ -116,28 +119,33 @@ const getLocalIpAddress = (): string | null => {
 export class FirmwareService {
   private readonly config: FirmwareConfig;
   private readonly writeClient?: IHaWriteClient;
+  private readonly serviceResolver?: FirmwareServiceResolver;
   private indexCache: Map<string, CachedIndex> = new Map();
 
   constructor(deps: FirmwareServiceDependencies) {
     this.config = deps.config;
     this.writeClient = deps.writeClient;
+    this.serviceResolver = deps.serviceResolver;
   }
 
   /**
-   * Resolve a service from stored device mappings.
-   * Returns null if no mapping exists - caller should prompt user to sync.
+   * Resolve a service: the device mapping's saved service, the service saved for a device
+   * without a mapping, or (when the key is missing) one resolved on demand for this device
+   * and saved. Returns null when it cannot be resolved.
    */
   async resolveService(deviceId: string, serviceKey: string): Promise<ResolvedService | null> {
-    const storedMapping = deviceMappingStorage.getMapping(deviceId);
+    let fullService: string | null | undefined = this.serviceResolver
+      ? this.serviceResolver.getStoredService(deviceId, serviceKey)
+      : deviceMappingStorage.getMapping(deviceId)?.serviceMappings?.[serviceKey];
 
-    // No device mapping exists - user needs to sync
-    if (!storedMapping) {
-      logger.warn({ deviceId, serviceKey }, 'No device mapping found - user should run entity sync');
-      return null;
+    if (!fullService && this.serviceResolver && (FIRMWARE_SERVICE_KEYS as readonly string[]).includes(serviceKey)) {
+      const resolution = await this.serviceResolver.resolve(deviceId);
+      fullService = resolution.services[serviceKey as FirmwareServiceKey];
+      if (!fullService) {
+        logger.warn({ deviceId, serviceKey, code: resolution.code }, 'Firmware service could not be resolved on demand');
+      }
     }
 
-    // Check for stored service mapping
-    const fullService = storedMapping.serviceMappings?.[serviceKey];
     if (!fullService) {
       logger.warn(
         { deviceId, serviceKey },

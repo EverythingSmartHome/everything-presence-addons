@@ -21,6 +21,7 @@ import {
   fetchZoneBackups,
   createZoneBackup,
   restoreZoneBackup,
+  resolveFirmwareServices,
 } from '../api/client';
 import {
   DiscoveredDevice,
@@ -35,6 +36,8 @@ import {
   Zone,
   ZoneRect,
   ZonePolygon,
+  FirmwareServiceKey,
+  FirmwareServiceResolution,
 } from '../api/types';
 import { useDeviceMappings } from '../contexts/DeviceMappingsContext';
 import { DeviceMapping, discoverAndSaveMapping } from '../api/deviceMappings';
@@ -99,6 +102,10 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
   // Devices state
   const [devices, setDevices] = useState<DiscoveredDevice[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
+  const selectedDeviceIdRef = useRef(selectedDeviceId);
+  useEffect(() => {
+    selectedDeviceIdRef.current = selectedDeviceId;
+  }, [selectedDeviceId]);
   const [profiles, setProfiles] = useState<DeviceProfile[]>([]);
 
   // Zone backup state (for migration flow)
@@ -120,8 +127,13 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
   const [bridgePhase, setBridgePhase] = useState<'idle' | 'checking_version' | 'resyncing' | 'error'>('idle');
   const [bridgeStatusMessage, setBridgeStatusMessage] = useState<string | null>(null);
   const migrationStepStartRef = useRef<Record<string, number>>({});
-  // Why the last firmware check could not run (missing mapping or firmware service).
-  const [serviceProblem, setServiceProblem] = useState<string | null>(null);
+  // Why the last firmware check or install could not start, per device. Shown persistently
+  // beside Check for Updates and in the dialog while that device is selected.
+  const [serviceProblem, setServiceProblem] = useState<{
+    deviceId: string;
+    code?: FirmwareServiceResolution['code'];
+    message: string;
+  } | null>(null);
   const { getMapping, refreshMapping } = useDeviceMappings();
 
   const normalizeModelKey = (value?: string | null): string => {
@@ -140,23 +152,67 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
     );
   }, []);
 
+  /**
+   * Make sure the device's firmware service is known: the backend returns the saved service,
+   * or resolves and saves it for this device (with or without a room / mapping). On failure
+   * the backend's reason is kept in `serviceProblem` and null is returned.
+   */
   const ensureMappedService = useCallback(
     async (
       deviceId: string,
-      serviceKey: 'getBuildFlags' | 'setUpdateManifest',
+      serviceKey: FirmwareServiceKey,
       label: string,
-    ): Promise<DeviceMapping | null> => {
-      const mapping = backupMapping ?? (await getMapping(deviceId));
-      const problem = firmwareServiceProblem(mapping, serviceKey, label);
-      if (problem) {
-        setServiceProblem(problem);
-        onErrorRef.current(problem);
+    ): Promise<FirmwareServiceResolution | null> => {
+      let resolution: FirmwareServiceResolution;
+      try {
+        resolution = await resolveFirmwareServices(deviceId);
+      } catch (err) {
+        // The lookup request itself failed: fall back to the saved mapping.
+        const mapping = await getMapping(deviceId).catch(() => null);
+        const problem = firmwareServiceProblem(mapping, serviceKey, label);
+        if (!problem && mapping?.serviceMappings) {
+          return {
+            deviceId,
+            ok: Boolean(mapping.serviceMappings.getBuildFlags),
+            services: {
+              getBuildFlags: mapping.serviceMappings.getBuildFlags,
+              setUpdateManifest: mapping.serviceMappings.setUpdateManifest,
+            },
+            storedIn: 'mapping',
+            resolvedKeys: [],
+          };
+        }
+        const message = `Could not look up the ${label.toLowerCase()} service (${
+          err instanceof Error ? err.message : 'unknown error'
+        }). ${problem ?? ''}`.trim();
+        setServiceProblem({ deviceId, message });
+        onErrorRef.current(message);
         return null;
       }
-      setServiceProblem(null);
-      return mapping ?? null;
+
+      if (resolution.resolvedKeys.length > 0 && resolution.storedIn === 'mapping') {
+        // Services were merged into the saved mapping: drop the cached copy.
+        try {
+          await refreshMapping(deviceId);
+          const updated = await getMapping(deviceId);
+          if (updated && deviceId === selectedDeviceIdRef.current) setBackupMapping(updated);
+        } catch {
+          // The backend already has the services; a stale cache only affects display.
+        }
+      }
+
+      if (!resolution.services[serviceKey]) {
+        const message =
+          resolution.message ??
+          `${label} service not found for this device. Update the device firmware or run Re-sync Entities, then try again.`;
+        setServiceProblem({ deviceId, code: resolution.code, message });
+        onErrorRef.current(message);
+        return null;
+      }
+      setServiceProblem((prev) => (prev?.deviceId === deviceId ? null : prev));
+      return resolution;
     },
-    [backupMapping, getMapping],
+    [getMapping, refreshMapping],
   );
 
   // Settings state
@@ -549,9 +605,10 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
     }
 
     try {
-      const mapping = await ensureMappedService(device.id, 'getBuildFlags', 'Build flags');
-      if (!mapping) {
-        setUpdateStatus('idle');
+      const services = await ensureMappedService(device.id, 'getBuildFlags', 'Build flags');
+      if (!services) {
+        // The reason is shown beside the button and in the dialog; do not fall back to "Ready".
+        setUpdateStatus('error');
         return;
       }
 
@@ -613,8 +670,8 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
     }
 
     try {
-      const mapping = await ensureMappedService(selectedDeviceId, 'getBuildFlags', 'Build flags');
-      if (!mapping) {
+      const services = await ensureMappedService(selectedDeviceId, 'getBuildFlags', 'Build flags');
+      if (!services) {
         return;
       }
 
@@ -678,15 +735,16 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
       return;
     }
 
+    // The install service is resolved (and saved) on demand like the build flags service.
+    const services = await ensureMappedService(selectedDeviceId, 'setUpdateManifest', 'Update manifest');
+    if (!services) {
+      setUpdateStatus('error');
+      setMigrationPhase(prev => prev === 'installing' ? 'prompt' : prev);
+      return;
+    }
+    // Without a mapping (no room set up) progress is tracked from the update entity only,
+    // and the monitor reports when that is not available either.
     const mapping = await getMapping(selectedDeviceId);
-    if (!mapping) {
-      onError('Device mapping not found. Run entity discovery to enable update tracking.');
-      return;
-    }
-    if (!mapping.serviceMappings?.setUpdateManifest) {
-      onError('Update manifest service not mapped. Run re-sync entities and confirm firmware services.');
-      return;
-    }
 
     const availabilityKeys = [
       'presenceEntity',
@@ -705,7 +763,7 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
       'illuminance',
     ];
     const availabilityId = availabilityKeys
-      .map((key) => mapping.mappings[key])
+      .map((key) => mapping?.mappings?.[key])
       .find((value) => typeof value === 'string' && value.trim().length > 0) || null;
     setAvailabilityEntityId(availabilityId);
 
@@ -861,8 +919,8 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
       return;
     }
 
-    const mapping = await ensureMappedService(selectedDeviceId, 'getBuildFlags', 'Build flags');
-    if (!mapping) {
+    const services = await ensureMappedService(selectedDeviceId, 'getBuildFlags', 'Build flags');
+    if (!services) {
       return;
     }
 
@@ -1328,6 +1386,9 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
       ? updateEntityStatus.attributes.installed_version
       : null;
   const checkUpdatesDisabled = !selectedDeviceId || checkingUpdates || bridgeResyncing;
+  // Only the selected device's problem is shown; selecting another device hides it.
+  const selectedServiceProblem =
+    serviceProblem && serviceProblem.deviceId === selectedDeviceId ? serviceProblem : null;
   const latestUpdate = availableUpdates.reduce<AvailableUpdate | null>((latest, update) => {
     if (!latest) return update;
     const comparison = compareVersions(update.newVersion, latest.newVersion);
@@ -2618,7 +2679,9 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
                 <div className="space-y-4">
                   {migrationStepsPanel}
                   <div className="rounded-xl border border-rose-500/50 bg-rose-500/10 p-4 text-sm text-rose-100">
-                    Update failed. Check the error message above or Home Assistant for details.
+                    {selectedServiceProblem
+                      ? selectedServiceProblem.message
+                      : 'Update failed. Check the error message above or Home Assistant for details.'}
                   </div>
                   <button
                     type="button"
@@ -2635,17 +2698,17 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
 
               {updateStatus === 'idle' && updateModalOpen && (
                 <div className="space-y-4">
-                  {!deviceConfig && serviceProblem && (
+                  {!deviceConfig && selectedServiceProblem && (
                     <div
                       role="alert"
                       className="rounded-xl border border-amber-500/50 bg-amber-500/10 p-4 text-sm text-amber-100"
                     >
                       <div className="mb-1 font-semibold text-amber-200">Cannot check for updates</div>
-                      <p className="text-xs text-amber-100/90">{serviceProblem}</p>
+                      <p className="text-xs text-amber-100/90">{selectedServiceProblem.message}</p>
                     </div>
                   )}
 
-                  {!deviceConfig && !serviceProblem && (
+                  {!deviceConfig && !selectedServiceProblem && (
                     <div className="rounded-xl border border-slate-700/60 bg-slate-800/40 p-4 text-sm text-slate-300">
                       Ready to check for updates.
                     </div>
@@ -2900,6 +2963,16 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
             </div>
           )}
         </div>
+        {selectedServiceProblem && (
+          <div
+            role="alert"
+            data-testid="firmware-service-problem"
+            className="mt-3 rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-xs text-amber-100"
+          >
+            <span className="font-semibold">Can't check this device: </span>
+            {selectedServiceProblem.message}
+          </div>
+        )}
 
         {deviceConfig && (
           <div className="mt-4">

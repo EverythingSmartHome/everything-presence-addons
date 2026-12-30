@@ -19,6 +19,7 @@ import type { MappingReassignmentInfo } from '../debug/mappingDiagnostics';
 import { logger } from '../logger';
 import { extractEsphomeNodeName, filterEverythingPresenceDevices } from './everythingPresenceDevices';
 import { resolveEsphomeOwnership, safeEsphomeEntryIds, type EsphomeEntryLookup } from './esphomeOwnership';
+import { KNOWN_SERVICE_SUFFIXES, matchDeviceServices } from './deviceServiceMatching';
 
 /**
  * Re-attaches stored data to a sensor whose Home Assistant device id changed.
@@ -189,12 +190,6 @@ export const defaultReassignmentStores: ReassignmentStores = {
   rekeyFirmwareCache: (oldId, newId) => firmwareStorage.rekeyDevice(oldId, newId),
   rekeyFirmwareMigration: (oldId, newId) => firmwareMigrationStorage.rekeyDevice(oldId, newId),
   backupDataFiles: () => backupDataFilesBeforeReassign(),
-};
-
-/** Service mapping keys the add-on resolves per device, by ESPHome service suffix. */
-const KNOWN_SERVICE_SUFFIXES: Record<string, string> = {
-  getBuildFlags: '_get_build_flags',
-  setUpdateManifest: '_set_update_manifest',
 };
 
 const aliasToCanonical = new Map(canonicalKeyPairs.map(([alias, canonical]) => [alias, canonical]));
@@ -717,59 +712,18 @@ export class DeviceReassignmentService {
     target: DeviceRegistryEntry | undefined,
     source: DeviceMapping
   ): Promise<{ esphomeNodeName?: string; serviceMappings: Record<string, string>; servicesKnown: boolean }> {
-    const serviceMappings: Record<string, string> = {};
-    if (!target) return { serviceMappings, servicesKnown: true };
+    if (!target) return { serviceMappings: {}, servicesKnown: true };
     const node = extractEsphomeNodeName(target) || undefined;
-    const transport = this.deps.readTransport;
-    const lookupSupported =
-      transport.activeTransport !== 'rest' &&
-      (typeof transport.getServicesForTarget === 'function' || typeof transport.getServicesByDomain === 'function');
-    let lookupSucceeded = false;
-
-    let forTarget: string[] = [];
-    if (lookupSupported && typeof transport.getServicesForTarget === 'function') {
-      try {
-        forTarget = (await transport.getServicesForTarget({ device_id: [target.id] })) ?? [];
-        lookupSucceeded = true;
-      } catch {
-        forTarget = [];
-      }
-    }
-    let domainServices: string[] | null = null;
-    const domain = async (): Promise<string[]> => {
-      if (domainServices === null) {
-        domainServices = [];
-        if (lookupSupported && typeof transport.getServicesByDomain === 'function') {
-          try {
-            domainServices = (await transport.getServicesByDomain('esphome')) ?? [];
-            lookupSucceeded = true;
-          } catch {
-            domainServices = [];
-          }
-        }
-      }
-      return domainServices;
-    };
-    if (lookupSupported) await domain();
-
-    if (!lookupSupported || !lookupSucceeded) {
+    // Shared with on-demand firmware service resolution (firmwareServiceResolver).
+    const match = await matchDeviceServices(this.deps.readTransport, target.id, node);
+    if (!match.servicesKnown) {
       // Unknown: no stored service can be proven to belong to the target, so none is kept.
-      return { esphomeNodeName: node, serviceMappings, servicesKnown: false };
+      return { esphomeNodeName: node, serviceMappings: {}, servicesKnown: false };
     }
-
-    const ownService = async (service: string): Promise<boolean> =>
-      forTarget.includes(service) ||
-      (Boolean(node) && service.startsWith(`esphome.${node}_`) && (await domain()).includes(service));
-
-    for (const [key, suffix] of Object.entries(KNOWN_SERVICE_SUFFIXES)) {
-      const viaTarget = forTarget.find((service) => service.endsWith(suffix));
-      const viaNode = node ? `esphome.${node}${suffix}` : undefined;
-      if (viaTarget) serviceMappings[key] = viaTarget;
-      else if (viaNode && (await domain()).includes(viaNode)) serviceMappings[key] = viaNode;
-    }
+    const serviceMappings: Record<string, string> = { ...match.serviceMappings };
     for (const [key, service] of Object.entries(source.serviceMappings ?? {})) {
       if (serviceMappings[key] || KNOWN_SERVICE_SUFFIXES[key]) continue;
-      if (typeof service === 'string' && (await ownService(service))) serviceMappings[key] = service;
+      if (typeof service === 'string' && (await match.ownsService(service))) serviceMappings[key] = service;
     }
     return { esphomeNodeName: node, serviceMappings, servicesKnown: true };
   }

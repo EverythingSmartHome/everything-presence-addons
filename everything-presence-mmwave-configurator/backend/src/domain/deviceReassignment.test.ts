@@ -438,6 +438,19 @@ test('backupDataFilesBeforeReassign skips missing files and never overwrites an 
   assert.equal(fs.readFileSync(path.join(dir, second[0]), 'utf-8'), '[1]');
 });
 
+test('services named with the underscore spelling of a hyphenated node name resolve for the destination', async () => {
+  const id = ids();
+  await seed(id.old, mapped);
+  const underscored = NODE.replace(/-/g, '_');
+
+  await service([device(id.live)], liveEntities(id.live), { services: nodeServices(underscored) }).reconcile();
+
+  const moved = deviceMappingStorage.getMapping(id.live);
+  assert.equal(moved?.serviceMappings?.getBuildFlags, `esphome.${underscored}_get_build_flags`);
+  assert.equal(moved?.serviceMappings?.setUpdateManifest, `esphome.${underscored}_set_update_manifest`);
+  assert.equal(moved?.esphomeNodeName, NODE);
+});
+
 /** Real stores, except that `name` throws the first time it is called for `oldId`. */
 const failingOnce = (name: keyof ReassignmentStores, oldId: string, before?: () => void): ReassignmentStores => {
   let failed = false;
