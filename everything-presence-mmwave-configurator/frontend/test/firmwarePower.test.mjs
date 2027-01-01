@@ -9,6 +9,18 @@ const config = { model: 'everything-presence-one', firmware_channel: 'stable',
   configSource: 'entities', board_revision: '1.6', sensor_variant: 'sen0609',
   ethernet_enabled: false, bluetooth_enabled: true, co2_enabled: false };
 
+test('release notices show text safely and link only to HTTPS notes', async () => {
+  const { FirmwareNotes } = await server.ssrLoadModule('/src/components/FirmwareNotes.tsx');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const render = props => renderToStaticMarkup(FirmwareNotes(props));
+  assert.equal(render({}), '');
+  const warning = render({ summary: 'Breaking change - <example>', url: 'https://example.com/notes' });
+  assert.match(warning, /amber/);
+  assert.match(warning, /&lt;example&gt;/);
+  assert.match(warning, /href="https:\/\/example.com\/notes"/);
+  assert.doesNotMatch(render({ summary: 'Fixes', url: 'javascript:alert(1)' }), /href|amber/);
+});
+
 test('support eligibility accepts legacy flags and rejects every unsupported hardware case', () => {
   assert.equal(wifiPowerUnavailableReason(config), null);
   assert.equal(wifiPowerUnavailableReason({ ...config, board_revision: '1.3', sensor_variant: 'sen0395' }), null);

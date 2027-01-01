@@ -421,6 +421,8 @@ export const createFirmwareRouter = (deps: FirmwareRouterDependencies): Router =
           originalManifestUrl: e.originalManifestUrl,
           cachedAt: e.cachedAt,
           binaryCount: e.binaryPaths.length,
+          releaseSummary: e.releaseSummary,
+          releaseUrl: e.releaseUrl,
         })),
       });
     } catch (error) {
@@ -446,6 +448,8 @@ export const createFirmwareRouter = (deps: FirmwareRouterDependencies): Router =
           originalManifestUrl: e.originalManifestUrl,
           cachedAt: e.cachedAt,
           binaryCount: e.binaryPaths.length,
+          releaseSummary: e.releaseSummary,
+          releaseUrl: e.releaseUrl,
         })),
       });
     } catch (error) {

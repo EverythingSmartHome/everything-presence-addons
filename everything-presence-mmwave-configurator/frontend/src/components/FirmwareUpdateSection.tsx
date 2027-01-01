@@ -1,3 +1,4 @@
+import { FirmwareNotes } from './FirmwareNotes';
 import { wifiPowerUnavailableReason, verifyFirmwareInstall, confirmPreparedPowerSwitch, type PreparedPowerSwitch } from '../utils/firmwarePower';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
@@ -237,6 +238,7 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
   // Update state
   const [updateStatus, setUpdateStatus] = useState<FirmwareUpdateStatus>('idle');
   const [preparedToken, setPreparedToken] = useState<string | null>(null);
+  const [preparedNotes, setPreparedNotes] = useState<{ releaseSummary?: string; releaseUrl?: string } | null>(null);
   const [preparedVersion, setPreparedVersion] = useState<string | null>(null);
   const [preparedMigrationMeta, setPreparedMigrationMeta] = useState<AvailableUpdate['migration'] | null>(null);
   const [updateEntityStatus, setUpdateEntityStatus] = useState<FirmwareUpdateEntityStatus | null>(null);
@@ -442,6 +444,7 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
     setUpdateStatus('idle');
     setPreparedToken(null);
     setPreparedVersion(null);
+    setPreparedNotes(null);
     setPreparedMigrationMeta(null);
     setUpdateEntityStatus(null);
     setUpdateProgress(null);
@@ -700,6 +703,7 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
       setUpdateStatus('preparing');
       setPreparedToken(null);
       setPreparedVersion(null);
+      setPreparedNotes(null);
       setPreparedMigrationMeta(null);
 
       setUpdateStatus('downloading');
@@ -710,6 +714,7 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
 
       setPreparedToken(prepareRes.token);
       setPreparedVersion(prepareRes.version);
+      setPreparedNotes(prepareRes);
       setUpdateStatus('ready');
 
       // Refresh cache list
@@ -843,6 +848,7 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
       setUpdateStatus('preparing');
       setPreparedToken(null);
       setPreparedVersion(null);
+      setPreparedNotes(null);
       setPreparedMigrationMeta(null);
       setValidation(null);
 
@@ -857,6 +863,7 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
       preparedPowerSwitch.current = powerProfile ? { deviceId: device.id, token: res.prepared.token, profile: powerProfile } : null;
       setPreparedToken(res.prepared.token);
       setPreparedVersion(res.newVersion);
+      setPreparedNotes(res.prepared);
       setPreparedMigrationMeta(res.migration ?? null);
       setValidation(res.validation);
       setUpdateStatus('ready');
@@ -875,6 +882,10 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
         return;
       }
 
+      // A reinstall or profile change can bypass the update list. Show any unseen notes first.
+      const notesAlreadyShown = !powerProfile && latestUpdate?.newVersion === res.newVersion &&
+        latestUpdate?.releaseNotes === res.prepared.releaseSummary;
+      if (res.prepared.releaseSummary && !notesAlreadyShown) return;
       await triggerUpdateOnDevice(res.prepared.token, powerProfile);
     } catch (err) {
       setUpdateStatus('error');
@@ -954,6 +965,7 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
     if (migrationGate?.required) {
       setPreparedToken(entry.token);
       setPreparedVersion(entry.version);
+      setPreparedNotes(entry);
       setPreparedMigrationMeta(null);
       setUpdateStatus('ready');
       setUpdateModalOpen(true);
@@ -964,6 +976,7 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
     try {
       setPreparedToken(entry.token);
       setPreparedVersion(entry.version);
+      setPreparedNotes(entry);
       setPreparedMigrationMeta(null);
       setUpdateModalOpen(true);
       await triggerUpdateOnDevice(entry.token);
@@ -2566,6 +2579,7 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
 
               {updateStatus === 'ready' && !migrationInProgress && (
                 <div className="space-y-4">
+                  <FirmwareNotes summary={preparedNotes?.releaseSummary} url={preparedNotes?.releaseUrl} />
                   {!migrationPromptOpen && !needsBridgeUpdate && (
                     <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-4 text-sm text-emerald-100">
                       Firmware {preparedVersion ? `v${preparedVersion}` : 'update'} is ready to install.
@@ -2770,9 +2784,7 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
                               from v{update.currentVersion}
                             </span>
                           </div>
-                          {update.releaseNotes && (
-                            <p className="mt-1 text-xs text-slate-400">{update.releaseNotes}</p>
-                          )}
+                          <FirmwareNotes summary={update.releaseNotes} url={update.variant.releaseUrl} />
                           {(() => {
                             const migrationInfo = getZoneMigrationInfo(
                               update.currentVersion,
@@ -3217,6 +3229,7 @@ export const FirmwareUpdateSection: React.FC<FirmwareUpdateSectionProps> = ({
                           <div className="text-slate-500">
                             Cached: {new Date(entry.cachedAt).toLocaleString()}
                           </div>
+                          <FirmwareNotes summary={entry.releaseSummary} url={entry.releaseUrl} />
                         </div>
                         <div className="flex items-center gap-2">
                           <button
