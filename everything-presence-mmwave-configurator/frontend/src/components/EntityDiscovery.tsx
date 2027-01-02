@@ -15,6 +15,7 @@ import { ServiceMappingSelector } from './ServiceMappingSelector';
 import { validateMappings } from '../api/entityDiscovery';
 import { buildResyncOverrides, countManualOverrides } from '../utils/seedManualOverrides';
 import { applyOverridesToFlatMappings, applyOverridesToNestedMappings } from '../utils/manualOverrideMapping';
+import { discoveryMappingsToFlat } from '../utils/discoveryFlatMappings';
 
 interface EntityDiscoveryProps {
   deviceId: string;
@@ -208,131 +209,7 @@ export const EntityDiscovery: React.FC<EntityDiscoveryProps> = ({
       }
 
       // Convert EntityMappings to flat DeviceMapping format for storage
-      const flatMappings: Record<string, string> = {};
-
-      // Known metadata keys that are NOT entity IDs
-      const metadataKeys = new Set(['discoveredAt', 'autoMatchedCount', 'manuallyMappedCount']);
-
-      // Extract flat entity mappings from the nested structure
-      for (const [key, value] of Object.entries(mappings)) {
-        // Skip metadata keys
-        if (metadataKeys.has(key)) continue;
-
-        // Capture ALL string values that look like entity IDs (contain a dot like "sensor.device_name")
-        // This handles both legacy keys (presenceEntity) and new format keys (maxDistance, polygonZonesEnabled)
-        if (typeof value === 'string' && value.includes('.')) {
-          flatMappings[key] = value;
-        }
-      }
-
-      // Handle zone config entities - convert 'zone1.beginX' -> 'zone1BeginX' to match profile entities keys
-      if (mappings.zoneConfigEntities) {
-        for (const [zoneKey, zoneData] of Object.entries(mappings.zoneConfigEntities)) {
-          if (zoneData && typeof zoneData === 'object') {
-            // Extract zone number from 'zone1', 'zone2', etc.
-            const zoneNum = zoneKey.replace('zone', '');
-            for (const [prop, entityId] of Object.entries(zoneData as unknown as Record<string, string>)) {
-              if (entityId) {
-                // Convert 'beginX' to 'BeginX', combine: zone1BeginX
-                const capitalizedProp = prop.charAt(0).toUpperCase() + prop.slice(1);
-                flatMappings[`zone${zoneNum}${capitalizedProp}`] = entityId;
-              }
-            }
-          }
-        }
-      }
-
-      // Handle exclusion zone entities - convert 'exclusion1.beginX' -> 'exclusion1BeginX'
-      if (mappings.exclusionZoneEntities) {
-        for (const [zoneKey, zoneData] of Object.entries(mappings.exclusionZoneEntities)) {
-          if (zoneData && typeof zoneData === 'object') {
-            // Extract exclusion number from 'exclusion1', 'exclusion2', etc.
-            const exclusionNum = zoneKey.replace('exclusion', '');
-            for (const [prop, entityId] of Object.entries(zoneData as unknown as Record<string, string>)) {
-              if (entityId) {
-                const capitalizedProp = prop.charAt(0).toUpperCase() + prop.slice(1);
-                flatMappings[`exclusion${exclusionNum}${capitalizedProp}`] = entityId;
-              }
-            }
-          }
-        }
-      }
-
-      // Handle entry zone config entities - convert 'entry1.beginX' -> 'entry1BeginX'
-      if (mappings.entryZoneConfigEntities) {
-        for (const [zoneKey, zoneData] of Object.entries(mappings.entryZoneConfigEntities)) {
-          if (zoneData && typeof zoneData === 'object') {
-            // Extract entry number from 'entry1', 'entry2', etc.
-            const entryNum = zoneKey.replace('entry', '');
-            for (const [prop, entityId] of Object.entries(zoneData as unknown as Record<string, string>)) {
-              if (entityId) {
-                const capitalizedProp = prop.charAt(0).toUpperCase() + prop.slice(1);
-                flatMappings[`entry${entryNum}${capitalizedProp}`] = entityId;
-              }
-            }
-          }
-        }
-      }
-
-      // Handle polygon zone entities - convert 'zone1' -> 'polygonZone1' to match profile entities keys
-      if (mappings.polygonZoneEntities) {
-        for (const [zoneKey, entityId] of Object.entries(mappings.polygonZoneEntities)) {
-          if (entityId) {
-            // Convert 'zone1' to 'polygonZone1', 'zone2' to 'polygonZone2', etc.
-            const index = zoneKey.replace('zone', '');
-            flatMappings[`polygonZone${index}`] = entityId;
-          }
-        }
-      }
-
-      // Handle polygon exclusion entities - convert 'exclusion1' -> 'polygonExclusion1'
-      if (mappings.polygonExclusionEntities) {
-        for (const [zoneKey, entityId] of Object.entries(mappings.polygonExclusionEntities)) {
-          if (entityId) {
-            // Convert 'exclusion1' to 'polygonExclusion1', etc.
-            const index = zoneKey.replace('exclusion', '');
-            flatMappings[`polygonExclusion${index}`] = entityId;
-          }
-        }
-      }
-
-      // Handle polygon entry entities - convert 'entry1' -> 'polygonEntry1'
-      if (mappings.polygonEntryEntities) {
-        for (const [zoneKey, entityId] of Object.entries(mappings.polygonEntryEntities)) {
-          if (entityId) {
-            // Convert 'entry1' to 'polygonEntry1', etc.
-            const index = zoneKey.replace('entry', '');
-            flatMappings[`polygonEntry${index}`] = entityId;
-          }
-        }
-      }
-
-      // Handle tracking targets - convert 'target1.x' -> 'target1X' to match profile entities keys
-      if (mappings.trackingTargets) {
-        for (const [targetKey, targetData] of Object.entries(mappings.trackingTargets)) {
-          if (targetData && typeof targetData === 'object') {
-            // Extract target number from 'target1', 'target2', etc.
-            const targetNum = targetKey.replace('target', '');
-            for (const [prop, entityId] of Object.entries(targetData as unknown as Record<string, string>)) {
-              if (entityId) {
-                // Convert 'x' to 'X', 'speed' to 'Speed', etc. and combine: target1X, target1Speed
-                const capitalizedProp = prop.charAt(0).toUpperCase() + prop.slice(1);
-                flatMappings[`target${targetNum}${capitalizedProp}`] = entityId;
-              }
-            }
-          }
-        }
-      }
-
-      // Handle settings entities - these are stored with their key directly (e.g., 'maxDistance')
-      // so deviceEntityService.getSettingsGrouped() can find them by key
-      if (mappings.settingsEntities) {
-        for (const [settingKey, entityId] of Object.entries(mappings.settingsEntities)) {
-          if (entityId) {
-            flatMappings[settingKey] = entityId;
-          }
-        }
-      }
+      const flatMappings = discoveryMappingsToFlat(mappings);
 
       // Manual choices are applied last so none of the conversions above can revert one
       // to the auto-matched entity, and alias keys (e.g. presence/presenceEntity) stay in sync.
