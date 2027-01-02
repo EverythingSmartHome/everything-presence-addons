@@ -1,3 +1,11 @@
+## 2.2.12
+Live Tracking shows Assumed Present and its countdown again on Everything Presence Lite and Pro, and the firmware check now works for devices that aren't assigned to a room.
+
+Existing device mappings are fixed automatically, so there's no need to edit device files or re-sync entities.
+
+* Show Assumed Present again in Live Tracking for Lite and Pro by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/484
+* Find firmware services on demand so devices without a room can be checked by @EverythingSmartHome in https://github.com/EverythingSmartHome/everything-presence-addons/pull/485
+
 ## Unreleased
 * Firmware update check works for devices without a room or saved firmware services: the services are found and saved on demand, and the reason is shown next to Check for Updates when a check cannot start (#459)
 
